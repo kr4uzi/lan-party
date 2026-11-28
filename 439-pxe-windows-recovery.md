@@ -1,4 +1,5 @@
 <!-- requires: feature dart -->
+<!-- feature dart needs windows: Microsoft DaRT recovery tools -->
 # PXE: Windows recovery (DaRT)
 
 Windows Diagnostics and Recovery Toolset is a official recovery tool set contained in the Windows Desktop Optimization Pack (MDOP) which extended support ended on April 2026.\

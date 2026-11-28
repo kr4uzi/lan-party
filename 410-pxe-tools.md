@@ -1,3 +1,5 @@
+<!-- feature memtest86plus: MemTest86+ in the PXE menu (downloaded by hand) -->
+<!-- feature clonezilla: Clonezilla in the PXE menu (downloaded by hand) -->
 # PXE: Linux and tools
 
 Uses from `/etc/lanparty/env`: `FEATURES` (`memtest86plus`, `clonezilla`: both are

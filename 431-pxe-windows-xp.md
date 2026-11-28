@@ -1,4 +1,5 @@
 <!-- requires: feature winxp -->
+<!-- feature winxp needs windows: Windows XP install -->
 # PXE: Windows XP
 
 Status: TBD (SP3, 32 and 64 bit, BIOS).

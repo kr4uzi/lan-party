@@ -1,4 +1,5 @@
 <!-- requires: feature bf2 -->
+<!-- feature bf2: Battlefield 2 server, with stats site and MySQL -->
 # Battlefield 2
 
 Uses from `/etc/lanparty/env`: `FEATURES` (`bf2`).

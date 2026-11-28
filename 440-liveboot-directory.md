@@ -1,4 +1,5 @@
 <!-- requires: feature liveboot -->
+<!-- feature liveboot needs windows: Windows live boot over iSCSI (not runnable yet) -->
 # Directory: Samba AD DC for the Windows Live login
 
 > **Not runnable from this repository yet.** The boot service (`winlive-boot.py`) is being

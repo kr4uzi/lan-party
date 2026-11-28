@@ -1,9 +1,13 @@
+<!-- feature wifi-uplink: wifi as uplink (venue wifi, wpa_supplicant) -->
+<!-- feature wifi-ap: wifi access point, bridged into the party LAN (hostapd) -->
 # Wifi
 Note: Not all wifi adapters / drivers allow Access Point mode
 
-Uses from `/etc/lanparty/env`: `FEATURES` (`wifi-uplink` or `wifi-ap`, not both on one
-radio), `WIFI_COUNTRY`, `AP_CHANNEL`, `AP_PASSPHRASE` (see `000-server.md`). Without
-either feature this doc does nothing.
+Uses from `/etc/lanparty/env`: `FEATURES` (`wifi-uplink`, `wifi-ap`), `WIFI_COUNTRY`, and for
+the access point `AP_SSID`, `AP_CHANNEL`, `AP_HW_MODE`, `AP_PASSPHRASE` (see `000-server.md`).
+Without either feature this doc does nothing. `configure.py` sets all of them: it checks
+what the card can do, suggests the quietest allowed channel, and writes the venue
+networks for the uplink.
 
 ```sh run if=feature:wifi-uplink
 apt install -y wpasupplicant            # connect to wifi
@@ -15,22 +19,9 @@ apt install -y iw hostapd               # create wifi access point
 apt install broadcom-sta-dkms        # BCM43xx PCIe driver
 ```
 
-The wifi card gets its role's name, like the wired ports in `100-network.md`:
-`/etc/systemd/network/10-partywifi.link`
-```ini file=/etc/systemd/network/10-partywifi.link if=feature:wifi-uplink
-[Match]
-Type=wlan
-
-[Link]
-Name=partywifi
-```
-```ini file=/etc/systemd/network/10-partywifi.link if=feature:wifi-ap
-[Match]
-Type=wlan
-
-[Link]
-Name=partyap
-```
+The wifi card gets its role's name from its MAC, like the wired ports: `100-network.md`
+writes `10-partywifi.link` (`WIFI_MAC`) and `10-partyap.link` (`AP_MAC`). Each role needs its
+own card; with two cards, the server can use wifi as uplink and run the access point.
 
 ## Hostpost / Access Point Test
 ```sh
@@ -44,8 +35,11 @@ iw list | grep -A20 "Band 4"                          # 6 GHz supported?
 |--------|------------|------------|-------------|
 | other  | 1        | free — pick 5 GHz   | none |
 | wifi   | 2        | free — pick 5 GHz   | none |
-| wifi   | 1, #channels <= 2 | free, time-sliced | none |
-| wifi   | 1, #channels <= 1 | forced to the venue's channel │ re-sync on every venue change |
+| wifi   | 1, #channels <= 2 | free, time-sliced | not supported yet |
+| wifi   | 1, #channels <= 1 | forced to the venue's channel | not supported yet; re-sync on every venue change |
+
+Uplink and access point on one radio need a second, virtual interface on that radio
+(`iw phy <phy> interface add partyap type __ap`); the docs do not set that up yet.
 
 ## Wifi Connect
 This section can be skipped in case you only use Wifi as AP.
@@ -57,8 +51,9 @@ wpa_cli -i partywifi scan_results # bssid / frequency / signal / flags / ssid
 
 Association is `wpa_supplicant`'s job (note: the suffix name must match the network adapters name):
 `/etc/wpa_supplicant/wpa_supplicant-partywifi.conf`. It holds the venues' passwords, so it
-is written by hand rather than from this doc. wpa_supplicant only takes comments on a
-line of their own.
+is not written from this doc: `configure.py` adds and removes venue networks (as a `psk`
+hash, not the password itself, where the network allows it), or edit it by hand.
+wpa_supplicant only takes comments on a line of their own.
 
 ```
 ctrl_interface=/run/wpa_supplicant
@@ -106,6 +101,7 @@ network={
 ```
 
 ```sh manual if=feature:wifi-uplink
+./configure.py                          # Wifi -> uplink -> add network, or by hand:
 nano /etc/wpa_supplicant/wpa_supplicant-partywifi.conf
 wpa_passphrase "<SSID>" "<Password>"    # prints a ready-made network={} block
 ```
@@ -131,20 +127,36 @@ iw dev partywifi link | grep -q '^Connected' || { echo "partywifi is not associa
 | 2.4        | (f - 2412) / 5 + 1 |
 | 5          | (f - 5000) / 5 |
 
+The access point's settings all come from the env file, so they are checked first:
+```sh run if=feature:wifi-ap
+# the access point's settings are complete and fit together
+for v in AP_MAC WIFI_COUNTRY AP_SSID AP_CHANNEL AP_HW_MODE AP_PASSPHRASE; do
+	[ -n "${!v:-}" ] || { echo "$v is empty in /etc/lanparty/env (configure.py sets it)"; exit 1; }
+done
+case "$AP_HW_MODE:$AP_CHANNEL" in
+g:[1-9] | g:1[0-4] | a:3[6-9] | a:[4-9][0-9] | a:1[0-9][0-9]) ;;
+*) echo "AP_CHANNEL=$AP_CHANNEL does not fit AP_HW_MODE=$AP_HW_MODE (g: 1-14, a: 36-177)"; exit 1 ;;
+esac
+if [ "${#AP_PASSPHRASE}" -lt 8 ] || [ "${#AP_PASSPHRASE}" -gt 63 ]; then
+	echo "AP_PASSPHRASE must be 8 to 63 characters"; exit 1
+fi
+```
+
 AP Configuration:
-`/etc/hostapd/hostapd.conf` (channel and passphrase from the env file; hostapd only
-takes comments on a line of their own)
+`/etc/hostapd/hostapd.conf` (hostapd only takes comments on a line of their own)
 
 ```ini file=/etc/hostapd/hostapd.conf mode=0600 if=feature:wifi-ap
 interface=partyap
 bridge=partylan
 driver=nl80211
-ssid=lanparty
+ssid=${AP_SSID}
 # must match the regulatory domain you set for the client
 country_code=${WIFI_COUNTRY}
 ieee80211d=1
-hw_mode=g
+# g: 2.4 GHz, a: 5 GHz; 802.11n on either, 20 MHz wide
+hw_mode=${AP_HW_MODE}
 channel=${AP_CHANNEL}
+ieee80211n=1
 wmm_enabled=1
 auth_algs=1
 wpa=2
