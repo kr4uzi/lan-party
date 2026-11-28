@@ -1,4 +1,5 @@
 <!-- requires: feature win11 -->
+<!-- feature win11 needs windows: Windows 11 install -->
 # PXE: Windows 11
 
 Everything up to "On the server" is done on Windows.

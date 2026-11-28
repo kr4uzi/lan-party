@@ -30,14 +30,16 @@ git submodule update --init
 
 One file describes this server: its hardware (which NICs are LAN, which are uplinks,
 whether there is a wifi card, ...) and which optional parts it gets (`FEATURES`).
-`000-server.md` explains how to write it. A VM writes its own copy, and that copy is
-the only difference between a VM run and the real server.
+`sudo ./configure.py` writes it (dialogs like the Ubuntu installer's: network cards,
+bond, uplink, wifi, features); `000-server.md` explains it and how to write it by hand. A
+VM writes its own copy, and that copy is the only difference between a VM run and the
+real server.
 
 Plain `KEY=value` lines, shell quoting allowed, no shell logic:
 
 ```sh
 LAN_MACS="00:1c:42:e4:d6:10 00:1c:42:69:2b:7a"
-WAN_MAC=                     # empty: no wired uplink
+WAN_MACS=                    # empty: no wired uplink
 FEATURES="windows win11 bf2"
 ```
 
@@ -52,6 +54,7 @@ troubleshooting, alternatives) and are never run.
 | `run` | commands, run with `bash -e` from the repo root |
 | `verify` | a check: exit status 0 = ok |
 | `manual` | a step a person has to do (copy an ISO over, confirm something on screen) |
+| `env` | the env file's reference (`000-server.md`): `configure.py` takes names, examples and help from it; `apply.py` ignores it |
 
 `bash -e` stops at the first failing command, with one trap: `[ -n "$X" ] && cmd` as
 the *last* line of a block or function fails it when `X` is empty. Write `if` instead.
@@ -87,6 +90,14 @@ A doc that only applies sometimes says so at its top:
 ```markdown
 <!-- requires: WIFI_IFACE -->
 <!-- requires: feature bf2 -->
+```
+
+An optional part names and describes its feature at the top of its doc, once; that is
+what `configure.py` offers (`needs` picks another feature along with it):
+
+```markdown
+<!-- feature bf2: Battlefield 2 server, with stats site and MySQL -->
+<!-- feature win11 needs windows: Windows 11 install -->
 ```
 
 A single block says so on its fence, e.g. `` ```ini file=/etc/systemd/network/30-bond.netdev if=USE_BOND ``.

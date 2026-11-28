@@ -15,9 +15,20 @@ systemctl restart systemd-resolved
 apt install -y dnsmasq
 ```
 
-`/etc/dnsmasq.conf`
+```sh verify
+# resolved.conf is as the package ships it: our setting is the drop-in, and an edited
+# resolved.conf makes every update of systemd-resolved ask which version to keep
+if dpkg --verify systemd-resolved | grep ' /etc/systemd/resolved.conf$'; then
+	echo "edited; move the change to resolved.conf.d/, then:"
+	echo "  rm /etc/systemd/resolved.conf && apt install --reinstall -o Dpkg::Options::=--force-confmiss systemd-resolved"
+	exit 1
+fi
+```
 
-```ini file=/etc/dnsmasq.conf
+Our settings are a drop-in as well, `/etc/dnsmasq.d/lanparty.conf`, which Ubuntu's dnsmasq
+reads besides its own `/etc/dnsmasq.conf` (left as shipped: all comments).
+
+```ini file=/etc/dnsmasq.d/lanparty.conf
 interface=partylan
 # bind-dynamic binds just that interface plus loopback, and copes with it appearing
 # later or not at all, which is what makes the uplink files optional.
@@ -45,11 +56,21 @@ dhcp-range=::100,::1ff,constructor:partylan,slaac,64,24h
 enable-ra
 
 # Boot files: /etc/dnsmasq.d/pxe.conf (400-pxe.md). The public name for TLS:
-# /etc/dnsmasq.d/tls.conf (210-tls.md). Ubuntu's dnsmasq reads /etc/dnsmasq.d itself.
+# /etc/dnsmasq.d/tls.conf (210-tls.md).
+```
+
+An older setup wrote its settings into `/etc/dnsmasq.conf` itself; they would now count
+twice, and the package would ask about the file on every update. Back to the shipped one:
+```sh run
+if dpkg --verify dnsmasq | grep -q ' /etc/dnsmasq.conf$'; then
+	rm /etc/dnsmasq.conf
+	apt-get install -y --reinstall -o Dpkg::Options::=--force-confmiss dnsmasq
+fi
 ```
 
 ```sh run
-dnsmasq --test
+# -7: the directory as Ubuntu's service reads it; plain --test reads only dnsmasq.conf
+dnsmasq --test -7 /etc/dnsmasq.d,.dpkg-dist,.dpkg-old,.dpkg-new
 systemctl enable dnsmasq
 systemctl restart dnsmasq
 ```

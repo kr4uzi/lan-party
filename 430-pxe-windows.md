@@ -1,4 +1,5 @@
 <!-- requires: feature windows -->
+<!-- feature windows: Windows installs over PXE, with the driver library (windrv) -->
 # PXE: Windows
 
 One doc per Windows version: `431` (XP), `432` (7), `433` (10), `434` (11);

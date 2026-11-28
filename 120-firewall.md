@@ -26,7 +26,7 @@ decided yet (e.g. forwarding between the LAN and something new).
 #!/usr/sbin/nft -f
 flush ruleset
 
-define UPLINKS = { "partywan", "partywifi", "partyusb" }
+define UPLINKS = { "partywan*", "partywifi", "partyusb" }
 
 table inet filter {
 	chain input {

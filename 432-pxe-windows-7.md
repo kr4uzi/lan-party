@@ -1,4 +1,5 @@
 <!-- requires: feature win7 -->
+<!-- feature win7 needs windows: Windows 7 install -->
 # PXE: Windows 7
 
 Everything up to "On the server" is done on Windows.
@@ -27,9 +28,11 @@ $wc.DownloadFile("https://ftp.mozilla.org/pub/firefox/releases/115.0esr/win64/en
 
 ## Enable secure boot
 Install it onto a VM, boot into safe mode (F8 during boot, select safeboot with networking) and open diskpart (cmd > diskpart)
+```powershell
 select disk 1
 select volume 2
 assign letter=E
+```
 
 In E:\EFI\Boot\Microsoft copy the bootmgfw.efi (which is signed for secure boot) to the party's scratch share \\10.10.0.1\scratch (`300-sharing.md`)
 
