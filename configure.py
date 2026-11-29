@@ -20,9 +20,11 @@ import contextlib
 import getpass
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
+import select
 import shlex
 import shutil
 import subprocess
@@ -645,30 +647,43 @@ class Whiptail:
         return result.get("value")
 
     def countdown(self, title, text, seconds, check):
-        """A box with a Stop button while check() is polled: its first result, None when the
-        time is up; Stop is Back. (whiptail puts the terminal in raw mode, so Ctrl+C is
-        only a key there; it is the button that stops.)"""
-        text += f"\n\nThis box closes by itself after {seconds} s."
-        h, w, _ = self._size(text, 0, 7)
-        saved = termios.tcgetattr(sys.stdin) if sys.stdin.isatty() else None
-        box = subprocess.Popen(["whiptail", "--backtitle", BACKTITLE, "--title", title,
-                                "--ok-button", "Stop", "--msgbox", text, str(h), str(w)])
+        """A bar running down with the seconds left while check() is polled: its first result,
+        None when the time is up; a key pressed is Back. (A gauge has no buttons and leaves the
+        keyboard alone, so the keys are read here; whiptail's raw mode makes Ctrl+C one too.)"""
+        h, w, _ = self._size(f"{text}\n\n{seconds} s left.", 0, 6)
+
+        def body(left):
+            return f"{text}\n\n" + f"{left} s left.".center(w - 4).rstrip()
+
+        tty = sys.stdin.isatty()
+        saved = termios.tcgetattr(sys.stdin) if tty else None
+        # the text's lines are fixed by the first one: later texts only show that many
+        bar = subprocess.Popen(["whiptail", "--backtitle", BACKTITLE, "--title", title,
+                                "--gauge", body(seconds), str(h), str(w), "100"],
+                               stdin=subprocess.PIPE, text=True)
         end = time.time() + seconds
         try:
-            while box.poll() is None and time.time() < end:
+            while (now := time.time()) < end:
                 result = check()
                 if result:
                     return result
-                time.sleep(0.5)
-            if box.poll() is not None:
-                raise Back()  # Stop pressed
+                bar.stdin.write(f"XXX\n{int(100 * (end - now) / seconds)}\n{body(math.ceil(end - now))}\nXXX\n")
+                bar.stdin.flush()
+                if tty and select.select([sys.stdin], [], [], 0.5)[0]:
+                    os.read(sys.stdin.fileno(), 64)
+                    raise Back()  # a key: stop waiting
+                if not tty:
+                    time.sleep(0.5)
             return None
+        except BrokenPipeError:  # whiptail is gone
+            raise Back()
         finally:
-            if box.poll() is None:
-                box.terminate()
-                box.wait()
-                if saved:  # whiptail had no chance to give the terminal back
-                    termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
+            with contextlib.suppress(OSError):
+                bar.stdin.close()
+            bar.wait()
+            if saved:
+                termios.tcflush(sys.stdin, termios.TCIFLUSH)  # no key left for the next dialog
+                termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
 
     def text(self, key, title, text):
         h, w, _ = self._size(text, 0, 7)
@@ -1207,8 +1222,8 @@ class Wizard:
             return {n: now[n] for n in names if now[n] != before[n] and now[n] is not None}
 
         try:
-            changed = self.ui.countdown("Plug a cable", f"Plug a cable into a port, or pull one out "
-                                        f"(within {seconds} s) ...", seconds, ports_changed)
+            changed = self.ui.countdown("Plug a cable", "Plug a cable into a port, or pull one out. Any key stops.",
+                                        seconds, ports_changed)
         finally:  # Stop too: the ports raised for watching go down again
             for name in raised:
                 self.hw.set_up(name, False)

@@ -270,6 +270,11 @@ def main():
     env_path = os.environ.get("LANPARTY_ENV", "/etc/lanparty/env")
     try:
         env = read_env(env_path)
+    except PermissionError:
+        print(f"cannot read {env_path}: only root may (run with sudo)", file=sys.stderr)
+        if args.docs or args.verify:
+            return 2
+        env = {}
     except OSError:
         print(f"no env file at {env_path} (set LANPARTY_ENV, see 000-server.md)", file=sys.stderr)
         if args.docs or args.verify:
