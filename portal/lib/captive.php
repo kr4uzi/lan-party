@@ -28,8 +28,13 @@ function mac_of(string $addr): ?string
     return null;
 }
 
-/** This device is the user's: the captive check lets it through from now on. */
-function learn_mac(int $uid, string $addr): void
+/**
+ * The captive check lets this device through from now on. $claim: an explicit sign-in on
+ * it (registering, the join code, name and password) makes it this user's even if it was
+ * someone else's. Without, a cookie only records a MAC nobody has yet: another browser
+ * still holding the previous owner's cookie must not take the device back.
+ */
+function learn_mac(int $uid, string $addr, bool $claim = true): void
 {
     $mac = mac_of($addr);
     if ($mac === null) {
@@ -37,7 +42,8 @@ function learn_mac(int $uid, string $addr): void
     }
     q('INSERT INTO macs (mac, user_id, last_ip) VALUES (?, ?, ?)
        ON CONFLICT(mac) DO UPDATE SET user_id = excluded.user_id, last_ip = excluded.last_ip,
-                                      last_seen = CURRENT_TIMESTAMP',
+                                      last_seen = CURRENT_TIMESTAMP'
+      . ($claim ? '' : ' WHERE macs.user_id = excluded.user_id'),
       [$mac, $uid, $addr]);
 }
 

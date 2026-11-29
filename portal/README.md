@@ -72,6 +72,11 @@ admin helping at a guest's seat, best in a private window, which forgets it by i
 - Its "This is my device" box makes it a normal sign-in instead, for a device that
   changes hands.
 
+**Only an explicit sign-in hands a device over:** registering, the join code, or name and
+password. A cookie only records a device nobody has yet. Another browser on that device,
+still holding the previous owner's cookie, keeps working as them, but doesn't take the
+device back.
+
 **No sign-out otherwise:** a device's own session has none, because the device would be
 its owner's again at once anyway.
 
