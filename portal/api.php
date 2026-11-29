@@ -10,6 +10,8 @@ header('Cache-Control: no-store');
 
 function out(array $data, int $code = 200): never
 {
+    // before the answer leaves: a phone that has just registered checks again at once
+    internet_sync_if_changed();
     http_response_code($code);
     echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
@@ -209,6 +211,27 @@ switch ($do) {
         q('INSERT INTO users (name, pass_hash, is_admin) VALUES (?, ?, 0)',
           [$n, password_hash($p, PASSWORD_DEFAULT)]);
         out(['ok' => true, 'id' => (int) db()->lastInsertId()]);
+
+    case 'devices':
+        out(['ok' => true, 'wan' => wan_mode(), 'devices' => devices_list(),
+             'users' => all('SELECT id, name FROM users ORDER BY name COLLATE NOCASE')]);
+
+    case 'device.set':
+        if (!device_set((string) ($body['mac'] ?? ''), (int) ($body['user_id'] ?? 0),
+                        (string) ($body['label'] ?? ''), !empty($body['unlocked']))) {
+            fail('needs a MAC (aa:bb:cc:dd:ee:ff) and a person');
+        }
+        out(['ok' => true]);
+
+    case 'device.remove':
+        device_remove((string) ($body['mac'] ?? ''));
+        out(['ok' => true]);
+
+    case 'wan.set':
+        if (!wan_set((string) ($body['mode'] ?? ''))) {
+            fail('unknown mode');
+        }
+        out(['ok' => true]);
 
     case 'rules.set':
         $text = trim((string) ($body['rules'] ?? ''));

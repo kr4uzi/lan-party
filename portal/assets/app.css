@@ -132,3 +132,16 @@ input[type=text], input[type=password], input:not([type]), #msg, select, textare
 .joincode { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
 .joincode .code { font: 600 22px/1 ui-monospace, Menlo, Consolas, monospace;
                   letter-spacing: .08em; margin: 4px 0; }
+
+/* -------------------------------------------------------------- devices */
+.admin select { width: 100%; margin: 6px 0; }
+#devices { background: var(--panel); color: var(--ink); border: 1px solid var(--line);
+           border-radius: 10px; max-width: min(960px, 96vw); padding: 16px 20px; }
+#devices::backdrop { background: rgba(0, 0, 0, .6); }
+#devices h2 { font-size: 16px; margin: 0 0 4px; }
+#devices table { border-collapse: collapse; width: 100%; margin: 10px 0; }
+#devices th { text-align: left; color: var(--dim); font-weight: 500; font-size: 12px; padding: 4px 6px; }
+#devices td { border-top: 1px solid var(--line); padding: 6px; vertical-align: middle; }
+#devices td input:not([type=checkbox]), #devices td select { width: 100%; }
+#devices button { background: var(--accent); color: #0b1016; border: 0; border-radius: 6px;
+                  padding: 5px 10px; font: inherit; font-weight: 600; cursor: pointer; }

@@ -105,10 +105,13 @@ function schema(PDO $pdo): void
             mac       TEXT PRIMARY KEY,
             user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             last_ip   TEXT NOT NULL DEFAULT '',
-            last_seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            last_seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            label     TEXT NOT NULL DEFAULT '',     -- the admin's name for it ("Switch")
+            unlocked  INTEGER NOT NULL DEFAULT 0    -- the admin let it through
         );
 
-        -- key/value: 'rules', the text everyone accepts when they register
+        -- key/value: 'rules', the text everyone accepts when they register;
+        -- 'wan', who reaches the internet (lib/captive.php, wan_mode())
         CREATE TABLE IF NOT EXISTS settings (
             key   TEXT PRIMARY KEY,
             value TEXT NOT NULL

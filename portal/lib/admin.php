@@ -3,6 +3,8 @@
 //   php lib/admin.php create-admin <name>
 //   php lib/admin.php passwd <name>
 //   php lib/admin.php list
+//   php lib/admin.php internet   the WAN mode, then the MACs that reach the internet
+//                                (what lanparty-captive-sync puts into the firewall)
 
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
@@ -10,6 +12,7 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/captive.php';
 
 function prompt_password(): string
 {
@@ -62,7 +65,15 @@ switch ($cmd) {
         }
         break;
 
+    case 'internet':
+        [$mode, $macs] = internet_state();
+        echo $mode, "\n";
+        foreach ($macs as $mac) {
+            echo $mac, "\n";
+        }
+        break;
+
     default:
-        fwrite(STDERR, "commands: create-admin <name> | create-user <name> | passwd <name> | list\n");
+        fwrite(STDERR, "commands: create-admin <name> | create-user <name> | passwd <name> | list | internet\n");
         exit(1);
 }

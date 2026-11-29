@@ -166,6 +166,13 @@ for (const form of document.forms) {
             </form>
             <p class="hint">Drag a slot to move it. Double-click to rename. Click to
                assign someone or see its addresses.</p>
+            <label class="hint" for="wan">Internet for</label>
+            <select id="wan" onchange="setWan(this.value)">
+                <?php foreach (WAN_MODES as $mode => $what): ?>
+                <option value="<?= $mode ?>"<?= wan_mode() === $mode ? ' selected' : '' ?>><?= h("$mode: $what") ?></option>
+                <?php endforeach; ?>
+            </select>
+            <button onclick="openDevices()">Devices…</button>
             <form id="rulesform" onsubmit="return saveRules(event)">
                 <label class="hint" for="rules">The rules everyone accepts when they register</label>
                 <textarea id="rules" name="rules" rows="4" maxlength="4000"><?= h(rules_text()) ?></textarea>
@@ -195,6 +202,18 @@ for (const form of document.forms) {
         </form>
     </section>
 </div>
+
+<?php if ($admin): ?>
+<dialog id="devices">
+    <h2>Devices</h2>
+    <p class="hint">Everything on the LAN now (dnsmasq's leases), and every device someone
+       has. Give a device without a browser (a console, a NAS) to its owner, or to
+       yourself, and let it through.</p>
+    <table><thead><tr><th>device</th><th>person</th><th>name</th><th>let through</th><th>internet</th><th></th></tr></thead>
+    <tbody id="devlist"></tbody></table>
+    <form method="dialog"><button>Close</button></form>
+</dialog>
+<?php endif; ?>
 
 <script>
 const CSRF  = <?= json_encode($csrf) ?>;

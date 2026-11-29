@@ -40,9 +40,12 @@ function learn_mac(int $uid, string $addr, bool $claim = true): void
     if ($mac === null) {
         return;
     }
-    q('INSERT INTO macs (mac, user_id, last_ip) VALUES (?, ?, ?)
-       ON CONFLICT(mac) DO UPDATE SET user_id = excluded.user_id, last_ip = excluded.last_ip,
-                                      last_seen = CURRENT_TIMESTAMP'
+    // a new owner does not inherit the admin's unlock or label
+    q("INSERT INTO macs (mac, user_id, last_ip) VALUES (?, ?, ?)
+       ON CONFLICT(mac) DO UPDATE SET
+           unlocked = CASE WHEN macs.user_id = excluded.user_id THEN macs.unlocked ELSE 0 END,
+           label = CASE WHEN macs.user_id = excluded.user_id THEN macs.label ELSE '' END,
+           user_id = excluded.user_id, last_ip = excluded.last_ip, last_seen = CURRENT_TIMESTAMP"
       . ($claim ? '' : ' WHERE macs.user_id = excluded.user_id'),
       [$mac, $uid, $addr]);
 }
@@ -76,11 +79,143 @@ function missing_steps(array $user): array
     return $todo;
 }
 
-/** The captive check: has someone who has finished registering signed in on this device? */
+/**
+ * The captive check: has someone who has finished registering signed in on this device,
+ * or has the admin let it through?
+ */
 function device_through(string $addr): bool
 {
-    $user = mac_user($addr);
-    return $user !== null && missing_steps($user) === [];
+    $mac = mac_of($addr);
+    $row = $mac === null ? null
+        : one('SELECT u.*, m.unlocked FROM macs m JOIN users u ON u.id = m.user_id WHERE m.mac = ?', [$mac]);
+    return $row !== null && ((int) $row['unlocked'] === 1 || missing_steps($row) === []);
+}
+
+// --- the internet (phase 2): which devices may reach it, kept in the firewall by
+// lanparty-captive-sync (230-captive-portal.md)
+
+const WAN_MODES = [
+    'all'      => 'everyone, registered or not',
+    'register' => 'devices someone registered on, and those the admin lets through',
+    'explicit' => 'only devices the admin lets through',
+];
+
+function wan_mode(): string
+{
+    $row = one("SELECT value FROM settings WHERE key = 'wan'");
+    return $row && isset(WAN_MODES[$row['value']]) ? $row['value'] : 'register';
+}
+
+function wan_set(string $mode): bool
+{
+    if (!isset(WAN_MODES[$mode])) {
+        return false;
+    }
+    q("INSERT INTO settings (key, value) VALUES ('wan', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value", [$mode]);
+    return true;
+}
+
+/** What the firewall needs: the mode, and the MACs that reach the internet, sorted. */
+function internet_state(): array
+{
+    $mode = wan_mode();
+    $macs = [];
+    if ($mode !== 'all') {
+        foreach (all('SELECT u.*, m.mac, m.unlocked FROM macs m JOIN users u ON u.id = m.user_id') as $r) {
+            if ((int) $r['unlocked'] === 1 || ($mode === 'register' && missing_steps($r) === [])) {
+                $macs[] = $r['mac'];
+            }
+        }
+        sort($macs);
+    }
+    return [$mode, $macs];
+}
+
+/**
+ * Runs once at the end of every request that wrote to the database. If that changed who
+ * reaches the internet, the firewall is updated right away, in time for the device's next
+ * connectivity check. data/internet.state is what was synced last. When the firewall
+ * reloads, nftables runs the sync itself (a reload empties the sets).
+ */
+function internet_sync_if_changed(): void
+{
+    if ((int) one('SELECT total_changes() AS n')['n'] === 0) {
+        return;
+    }
+    $cmd = getenv('PORTAL_INTERNET_SYNC') ?: (is_executable('/usr/local/sbin/lanparty-captive-sync')
+        ? 'sudo -n /usr/local/sbin/lanparty-captive-sync' : '');
+    if ($cmd === '') {
+        return;   // 230-captive-portal.md is not applied: no firewall to keep in step
+    }
+    [$mode, $macs] = internet_state();
+    $state = $mode . "\n" . implode("\n", $macs) . "\n";
+    $file = PORTAL_DATA . '/internet.state';
+    if (@file_get_contents($file) === $state) {
+        return;
+    }
+    exec($cmd . ' 2>&1', $out, $rc);
+    if ($rc === 0) {
+        file_put_contents($file, $state);
+    } else {
+        error_log('portal: lanparty-captive-sync failed: ' . implode(' | ', $out));
+    }
+}
+
+if (PHP_SAPI !== 'cli') {
+    register_shutdown_function('internet_sync_if_changed');
+}
+
+/** The devices on the LAN now (dnsmasq's IPv4 leases), and every device someone has, for the admin. */
+function devices_list(): array
+{
+    $list = [];
+    $leases = getenv('PORTAL_LEASES') ?: '/var/lib/misc/dnsmasq.leases';
+    foreach (@file($leases, FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+        // <expiry> <mac> <ip> <hostname or *> <client id>; IPv6 lines carry no MAC
+        $f = preg_split('/\s+/', trim($line));
+        if (count($f) >= 4 && preg_match('/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i', $f[1])) {
+            $mac = strtolower($f[1]);
+            $list[$mac] = ['mac' => $mac, 'ip' => $f[2], 'host' => $f[3] === '*' ? '' : $f[3]];
+        }
+    }
+    [$mode, $online] = internet_state();
+    foreach (all('SELECT u.*, m.mac, m.last_ip, m.label, m.unlocked FROM macs m JOIN users u ON u.id = m.user_id') as $r) {
+        $list[$r['mac']] = ($list[$r['mac']] ?? ['mac' => $r['mac'], 'ip' => $r['last_ip'], 'host' => '']) + [
+            'user_id'    => (int) $r['id'],
+            'user'       => $r['name'],
+            'label'      => $r['label'],
+            'unlocked'   => (int) $r['unlocked'] === 1,
+            'registered' => missing_steps($r) === [],
+        ];
+    }
+    foreach ($list as &$d) {
+        $d += ['user_id' => 0, 'user' => '', 'label' => '', 'unlocked' => false, 'registered' => false];
+        $d['internet'] = $mode === 'all' || in_array($d['mac'], $online, true);
+    }
+    unset($d);
+    usort($list, fn ($a, $b) => [$a['user'] === '', $a['host'], $a['mac']] <=> [$b['user'] === '', $b['host'], $b['mac']]);
+    return $list;
+}
+
+/** The admin gives a device to someone (to themselves, for a NAS) and lets it through or not. */
+function device_set(string $mac, int $uid, string $label, bool $unlocked): bool
+{
+    $mac = strtolower(trim($mac));
+    if (!preg_match('/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/', $mac) || !one('SELECT 1 FROM users WHERE id = ?', [$uid])) {
+        return false;
+    }
+    q('INSERT INTO macs (mac, user_id, label, unlocked) VALUES (?, ?, ?, ?)
+       ON CONFLICT(mac) DO UPDATE SET user_id = excluded.user_id, label = excluded.label,
+                                      unlocked = excluded.unlocked',
+      [$mac, $uid, mb_substr(trim($label), 0, 40), $unlocked ? 1 : 0]);
+    return true;
+}
+
+/** Forget a device: captive and offline again, until someone registers on it. */
+function device_remove(string $mac): void
+{
+    q('DELETE FROM macs WHERE mac = ?', [strtolower(trim($mac))]);
 }
 
 /** Take a free seat; false if it is taken (or no seat). One seat per person. */

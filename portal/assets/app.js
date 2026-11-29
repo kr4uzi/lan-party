@@ -143,6 +143,71 @@ async function uploadPlan(e) {
     return false;
 }
 
+async function setWan(mode) {
+    const j = await api('wan.set', { mode });
+    if (!j.ok) alert(j.error || 'not saved');
+}
+
+// The device list is loaded when the dialog opens and after each change: on demand,
+// nothing polls.
+async function openDevices() {
+    $('devices').showModal();
+    await loadDevices();
+}
+
+async function loadDevices() {
+    const j = await api('devices', {});
+    const tb = $('devlist');
+    tb.textContent = '';
+    if (!j.ok) return;
+    for (const d of j.devices) {
+        const tr = document.createElement('tr');
+        const cell = (node) => { const td = document.createElement('td'); td.append(node); tr.append(td); return td; };
+        const what = document.createElement('div');
+        what.textContent = d.host || '(no name)';
+        const sub = document.createElement('div');
+        sub.className = 'hint';
+        sub.textContent = d.mac + (d.ip ? '  ' + d.ip : '');
+        what.append(sub);
+        cell(what);
+
+        const who = document.createElement('select');
+        who.append(new Option('nobody', '0'));
+        for (const u of j.users) who.append(new Option(u.name, String(u.id)));
+        who.value = String(d.user_id);
+        cell(who);
+
+        const label = document.createElement('input');
+        label.value = d.label;
+        label.placeholder = d.registered ? 'registered' : 'e.g. Switch';
+        label.maxLength = 40;
+        cell(label);
+
+        const unlock = document.createElement('input');
+        unlock.type = 'checkbox';
+        unlock.checked = d.unlocked;
+        cell(unlock);
+
+        cell(document.createTextNode(d.internet ? 'yes' : 'no'));
+
+        const save = document.createElement('button');
+        save.textContent = 'Save';
+        save.onclick = async () => {
+            if (who.value === '0') {
+                if (d.user_id && confirm('Forget ' + (d.host || d.mac) + '? It is captive and offline again until someone registers on it.')) {
+                    await api('device.remove', { mac: d.mac });
+                }
+            } else {
+                const r = await api('device.set', { mac: d.mac, user_id: +who.value, label: label.value, unlocked: unlock.checked });
+                if (!r.ok) alert(r.error || 'not saved');
+            }
+            loadDevices();
+        };
+        cell(save);
+        tb.append(tr);
+    }
+}
+
 async function saveRules(e) {
     e.preventDefault();
     const j = await api('rules.set', { rules: e.target.rules.value });

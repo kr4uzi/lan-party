@@ -114,6 +114,26 @@ at the server, over IPv4 only, and Apache hands them to `captive.php`:
 - The MAC is the same for both, and `ip neigh` finds it for either. Phones randomise their
   MAC, but per network, so it stays the same at the party.
 
+**The internet** (`230-captive-portal.md`) follows the same list. The admin panel's
+"Internet for" picks the WAN mode:
+- `all`: everyone.
+- `register`, the default: devices whose person has finished registering, plus the ones
+  the admin let through.
+- `explicit`: only the ones the admin let through.
+
+**"Devices…"** in the admin panel lists dnsmasq's leases and every row of `macs`. There
+the admin gives a device to a person and lets it through: a console to its owner, a NAS to
+themselves. Such a device then passes the captive check as well. It goes back to locked
+when someone else signs in on it.
+
+**The firewall's set is updated just in time, with no timer:**
+- `internet_sync_if_changed()` runs before each API answer, and at the end of every
+  request that wrote to the database.
+- It computes the list (`lib/admin.php internet`) and compares it with
+  `data/internet.state`.
+- Only if they differ does it run `sudo lanparty-captive-sync`, which reads the same list
+  and replaces the firewall's sets.
+
 ## Files
 
 | | |
@@ -124,7 +144,7 @@ at the server, over IPv4 only, and Apache hands them to `captive.php`:
 | `lib/db.php` | opens SQLite, creates the schema if absent, WAL mode |
 | `lib/auth.php` | the rules above, registering, cookies, CSRF |
 | `lib/slots.php` | slot queries and the address→slot lookup |
-| `lib/captive.php` | MACs, the registration steps, the rules, join codes, the checks' answers |
+| `lib/captive.php` | MACs, the registration steps, the rules, join codes, the checks' answers, the WAN mode, the admin's devices |
 | `captive.php` | answers the connectivity checks (see "Captive portal") |
 | `login.php` | the side door: sign in in this browser only |
 | `lib/admin.php` | CLI: `create-admin`, `reset-password` |
@@ -132,7 +152,7 @@ at the server, over IPv4 only, and Apache hands them to `captive.php`:
 | `assets/app.css` | the 4x4 grid |
 | `plan.php` | serves the uploaded plan, so the data directory needs no URL; public, for the seat picker |
 | `portal.conf` | Apache config |
-| `data/` | `portal.sqlite3`, the uploaded plan, `join.key`. Denied to the web, not in git |
+| `data/` | `portal.sqlite3`, the uploaded plan, `join.key`, `internet.state`. Denied to the web, not in git |
 
 ## Data model
 
@@ -146,8 +166,8 @@ devices(id, user_id, token_hash, last_ip, last_seen, side_door)
 messages(id, user_id, body, created_at)
 presence(user_id PRIMARY KEY, last_seen, last_ip)
 board(id=1, image_path, image_w, image_h, updated_at)
-macs(mac PRIMARY KEY, user_id, last_ip, last_seen)  -- the devices someone signed in on
-settings(key PRIMARY KEY, value)                   -- 'rules'
+macs(mac PRIMARY KEY, user_id, last_ip, last_seen, label, unlocked)  -- people's devices
+settings(key PRIMARY KEY, value)                   -- 'rules', 'wan'
 ```
 
 `slots.x/y/w/h` are **fractions of the image** (0.0-1.0), not pixels, so the board scales
