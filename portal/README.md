@@ -45,26 +45,35 @@ See `220-portal.md` in the repository root.
 
 ## How people are identified
 
-The goal is that nobody has to log in twice and the admin can see who sits where. Given
-that `REMOTE_ADDR` rotates, identity is a cookie, and the device's MAC and address are
-*hints*:
+The goal is that nobody has to log in twice and the admin can see who sits where. A
+device belongs to a person: whoever registered on it, joined with a code, or signed in
+on the welcome page. The portal recognises it:
 
-1. **Valid device cookie** → that person. Survives address changes, reboots, and the
-   browser switching between IPv4 and IPv6.
-2. **Otherwise, if someone signed in on this device before** (its MAC, from the kernel's
-   neighbour table, is in `macs`) → that person, with a new cookie. This covers the
-   captive sign-in window, which has a cookie jar of its own, and a second browser on the
-   same machine. It never signs anyone in as the admin: helping at someone's seat must not
-   leave that machine signed in as the admin.
-3. **Otherwise, if `REMOTE_ADDR` matches an address already learned for an occupied
-   slot** → log them in as that person and set a cookie. This is the "they are sitting at
-   a known seat" case.
-4. **Otherwise** → register, join with a code, or sign in (below). On success, the cookie
-   is bound, and the MAC and the current address are recorded, so that the next arrival
-   from this device is case 2 or 3. A user without a slot who signs in claims a free one
-   matching their address, if there is one.
-5. **The admin** is always shown at the `server` slot, wherever they actually connected
+1. **By a cookie:** the device's own, or a side door's (below). Survives address changes,
+   reboots, and the browser switching between IPv4 and IPv6.
+2. **Otherwise by the device's MAC** (from the kernel's neighbour table, in `macs`), with a
+   new cookie. This covers the captive sign-in window, which has a cookie jar of its own,
+   another browser on the same machine, and a lost cookie. It never signs anyone in as the
+   admin: the admin gets a cookie only.
+3. **Otherwise** → register, join with a code, or sign in (below). The device is then that
+   person's: its cookie, its MAC and its address are recorded.
+4. **The admin** is always shown at the `server` slot, wherever they actually connected
    from.
+
+**Not by address:** an address the admin used, or one DHCP later hands to the next
+device, would sign that device in as someone else. The addresses still collect in
+`slot_addrs`, for the admin's seat menu. A user without a slot who signs in also still
+claims a free one that the admin gave their address.
+
+**The side door, `login.php`:** sign in as someone in this browser only. It is for the
+admin helping at a guest's seat, best in a private window, which forgets it by itself.
+- The device stays its owner's: its MAC and address are not taken.
+- Signing out there drops only that cookie, so rule 2 brings the owner straight back.
+- Its "This is my device" box makes it a normal sign-in instead, for a device that
+  changes hands.
+
+**No sign-out otherwise:** a device's own session has none, because the device would be
+its owner's again at once anyway.
 
 **Registering** is done by the guests themselves: a name, a password, a free seat picked on
 the room plan (or from the list beside it), and the rules accepted. Until a person has a
@@ -100,9 +109,6 @@ at the server, over IPv4 only, and Apache hands them to `captive.php`:
 - The MAC is the same for both, and `ip neigh` finds it for either. Phones randomise their
   MAC, but per network, so it stays the same at the party.
 
-**Signing out removes the MAC.** The device is then captive again, and rule 2 no longer
-signs it back in.
-
 ## Files
 
 | | |
@@ -115,6 +121,7 @@ signs it back in.
 | `lib/slots.php` | slot queries and the address→slot lookup |
 | `lib/captive.php` | MACs, the registration steps, the rules, join codes, the checks' answers |
 | `captive.php` | answers the connectivity checks (see "Captive portal") |
+| `login.php` | the side door: sign in in this browser only |
 | `lib/admin.php` | CLI: `create-admin`, `reset-password` |
 | `assets/app.js` | board dragging, `EventSource`, chat. Vanilla, no framework |
 | `assets/app.css` | the 4x4 grid |
@@ -130,7 +137,7 @@ SQLite in WAL mode, so the SSE readers never block the writer. Created on first 
 users(id, name UNIQUE, pass_hash, is_admin, created_at, agreed_at)
 slots(id, label, x, y, w, h, kind, user_id)     -- kind: 'seat' | 'server'
 slot_addrs(slot_id, addr, last_seen)            -- several per slot, see above
-devices(id, user_id, token_hash, last_ip, last_seen)
+devices(id, user_id, token_hash, last_ip, last_seen, side_door)
 messages(id, user_id, body, created_at)
 presence(user_id PRIMARY KEY, last_seen, last_ip)
 board(id=1, image_path, image_w, image_h, updated_at)
@@ -178,9 +185,10 @@ PHP_CLI_SERVER_WORKERS=8 php -S 127.0.0.1:8080
 test and a missing path is answered with `index.php` rather than a 404. Both are fine on
 a local scratch database; neither happens under Apache.
 
-One quirk to expect: everything arrives from `127.0.0.1`, which rule 3 will treat as a
-known address once any user has logged in from it, so a "logged out" browser still gets
-recognised. Clear `slot_addrs` to test the unauthenticated paths.
+Everything arrives from `127.0.0.1`, which has no MAC, so rule 2 and the captive check
+never match. To test them, put a fake `ip` first in the `PATH` of `php -S`: a script that
+prints `<addr> dev lan lladdr <mac> REACHABLE`, where the MAC is read from a file you
+change to switch between "devices".
 
 Verified this way on 2026-10-05, against PHP 8.5:
 
@@ -200,7 +208,7 @@ Then open two browsers. Things worth checking by hand:
 - a message appears in the other window within ~250 ms
 - the page stays responsive *while* the stream is open (trap 1)
 - pulling the network reconnects by itself, with no gap in the chat (trap 4)
-- clearing the cookie but keeping the address still identifies you (rule 3)
+- clearing the cookie on a known device still identifies you (rule 2)
 - keeping the cookie while the address changes still identifies you (rule 1, the SLAAC
   case — simulate by restarting the dev server on a different interface)
 - a non-admin cannot move a slot *server-side*, not merely in the UI

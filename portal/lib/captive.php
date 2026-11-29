@@ -41,15 +41,6 @@ function learn_mac(int $uid, string $addr): void
       [$mac, $uid, $addr]);
 }
 
-/** Signing out on a device also stops the captive check knowing it. */
-function forget_mac(string $addr): void
-{
-    $mac = mac_of($addr);
-    if ($mac !== null) {
-        q('DELETE FROM macs WHERE mac = ?', [$mac]);
-    }
-}
-
 /** The user who signed in on this device last, or null. */
 function mac_user(string $addr): ?array
 {

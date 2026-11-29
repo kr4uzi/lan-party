@@ -120,6 +120,11 @@ function schema(PDO $pdo): void
     if (!in_array('agreed_at', $cols, true)) {
         $pdo->exec('ALTER TABLE users ADD COLUMN agreed_at TEXT');   // accepted the rules
     }
+    $cols = array_column($pdo->query('PRAGMA table_info(devices)')->fetchAll(), 'name');
+    if (!in_array('side_door', $cols, true)) {
+        // 1: signed in through login.php, which leaves the device to its owner
+        $pdo->exec('ALTER TABLE devices ADD COLUMN side_door INTEGER NOT NULL DEFAULT 0');
+    }
 
     $pdo->exec("INSERT OR IGNORE INTO board (id) VALUES (1)");
     $pdo->exec("INSERT OR IGNORE INTO revision (id, rev) VALUES (1, 0)");

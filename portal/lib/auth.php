@@ -39,15 +39,16 @@ function cookie_set(string $name, string $value, bool $http_only): void
     ]);
 }
 
-/** Rules 1 to 3 from the README: cookie first, then the device's MAC, then a learned address. */
+/** The rules from the README: a cookie (a device's or a side door's), then the device's MAC. */
 function current_user(): ?array
 {
     $addr = client_addr();
 
+    // Rule 1: a cookie
     $token = $_COOKIE[COOKIE_DEVICE] ?? '';
     if ($token !== '') {
         $user = one(
-            'SELECT u.* FROM devices d JOIN users u ON u.id = d.user_id
+            'SELECT u.*, d.side_door FROM devices d JOIN users u ON u.id = d.user_id
              WHERE d.token_hash = ?',
             [hash('sha256', $token)]
         );
@@ -58,58 +59,56 @@ function current_user(): ?array
                 pin_admin_to_server((int) $user['id']);
             }
             touch_presence((int) $user['id'], $addr);
-            learn_addr((int) $user['id'], $addr);
-            learn_mac((int) $user['id'], $addr);
+            if ((int) $user['side_door'] === 0) {
+                // a side door leaves the device to its owner (login.php)
+                learn_addr((int) $user['id'], $addr);
+                learn_mac((int) $user['id'], $addr);
+            }
             return $user;
         }
     }
 
-    // Rule 2: someone signed in on this device before (the captive window has cookies of
-    // its own, a phone's browser others). Not the admin: helping at someone's seat must
-    // not leave that machine signed in as the admin.
+    // Rule 2: this device is someone's (they registered or signed in on it). It covers
+    // the captive window, which has cookies of its own, another browser, a lost cookie,
+    // and the end of a side door session. Never the admin: they get a cookie only.
     $user = mac_user($addr);
     if ($user && (int) $user['is_admin'] !== 1) {
         bind_device((int) $user['id'], $addr);
         touch_presence((int) $user['id'], $addr);
         learn_addr((int) $user['id'], $addr);
-        return $user;
+        return $user + ['side_door' => 0];
     }
 
-    // Rule 3: this address is already known for an occupied slot, so it is them.
-    $user = one(
-        'SELECT u.* FROM slot_addrs a
-            JOIN slots s ON s.id = a.slot_id
-            JOIN users u ON u.id = s.user_id
-         WHERE a.addr = ? LIMIT 1',
-        [$addr]
-    );
-    if ($user) {
-        bind_device((int) $user['id'], $addr);
-        touch_presence((int) $user['id'], $addr);
-        learn_mac((int) $user['id'], $addr);
-        return $user;
-    }
-
+    // Not by address: one an admin used, or one DHCP hands to the next device, would
+    // sign that device in as someone else. The addresses are for the admin to see.
     return null;
 }
 
-function login(string $name, string $pass): ?array
+/**
+ * Name and password. Without $side_door this device becomes theirs (rule 2 from now on);
+ * through the side door (login.php) only this browser is signed in, until it signs out.
+ */
+function login(string $name, string $pass, bool $side_door = false): ?array
 {
     $user = one('SELECT * FROM users WHERE name = ?', [trim($name)]);
     if (!$user || !password_verify($pass, $user['pass_hash'])) {
         return null;
     }
     $addr = client_addr();
-    bind_device((int) $user['id'], $addr);
+    bind_device((int) $user['id'], $addr, $side_door);
     if ((int) $user['is_admin'] === 1) {
         pin_admin_to_server((int) $user['id']);
     }
-    claim_slot((int) $user['id'], $addr);
-    signed_in($user);
+    if ($side_door) {
+        touch_presence((int) $user['id'], $addr);
+    } else {
+        claim_slot((int) $user['id'], $addr);
+        signed_in($user);
+    }
     return $user;
 }
 
-/** Everything a sign-in remembers about this device (rules 2 and 3 next time). */
+/** This device is the user's: its MAC (rule 2, the captive check) and its address. */
 function signed_in(array $user): void
 {
     $addr = client_addr();
@@ -128,25 +127,30 @@ function register(string $name, string $pass, int $slot_id): array|string
     if (strlen($pass) < 4) {
         return 'the password needs at least 4 characters';
     }
-    if (seats_exist() && !one("SELECT 1 FROM slots WHERE id = ? AND kind = 'seat' AND user_id IS NULL", [$slot_id])) {
-        return 'pick a free seat';
-    }
-    db()->beginTransaction();
+    $hash = password_hash($pass, PASSWORD_DEFAULT);   // slow: not while holding the lock
+    // IMMEDIATE takes the write lock before the first read. A deferred transaction reads
+    // first, and when another registration commits in between, its snapshot is stale and
+    // SQLite refuses the write ("database is locked") instead of waiting.
+    db()->exec('BEGIN IMMEDIATE');
     try {
         if (one('SELECT id FROM users WHERE name = ?', [$name])) {
-            db()->rollBack();
+            db()->exec('ROLLBACK');
             return 'that name is taken';
         }
-        q('INSERT INTO users (name, pass_hash, agreed_at) VALUES (?, ?, CURRENT_TIMESTAMP)',
-          [$name, password_hash($pass, PASSWORD_DEFAULT)]);
-        $uid = (int) db()->lastInsertId();
-        if (seats_exist() && !take_seat($uid, $slot_id)) {
-            db()->rollBack();
-            return 'someone just took that seat, pick another';
+        $seats = seats_exist();
+        if ($seats && !one("SELECT 1 FROM slots WHERE id = ? AND kind = 'seat' AND user_id IS NULL", [$slot_id])) {
+            db()->exec('ROLLBACK');
+            return 'pick a free seat';
         }
-        db()->commit();
+        q('INSERT INTO users (name, pass_hash, agreed_at) VALUES (?, ?, CURRENT_TIMESTAMP)',
+          [$name, $hash]);
+        $uid = (int) db()->lastInsertId();
+        if ($seats) {
+            take_seat($uid, $slot_id);   // free a moment ago, and the lock is ours
+        }
+        db()->exec('COMMIT');
     } catch (Throwable $e) {
-        db()->rollBack();
+        db()->exec('ROLLBACK');
         throw $e;
     }
     $user = one('SELECT * FROM users WHERE id = ?', [$uid]);
@@ -167,25 +171,28 @@ function join_with_code(string $code): ?array
     return $user;
 }
 
+/**
+ * Drops this browser's cookie, nothing else. After a side door session the device is
+ * its owner's again (rule 2); a device's own session has no sign-out in the UI.
+ */
 function logout(): void
 {
     $token = $_COOKIE[COOKIE_DEVICE] ?? '';
     if ($token !== '') {
         q('DELETE FROM devices WHERE token_hash = ?', [hash('sha256', $token)]);
     }
-    forget_mac(client_addr());   // or rule 2 signs this device straight back in
     setcookie(COOKIE_DEVICE, '', ['expires' => 1, 'path' => '/']);
 }
 
-function bind_device(int $uid, string $addr): void
+function bind_device(int $uid, string $addr, bool $side_door = false): void
 {
     $token = bin2hex(random_bytes(32));
-    q('INSERT INTO devices (user_id, token_hash, last_ip) VALUES (?, ?, ?)',
-      [$uid, hash('sha256', $token), $addr]);
+    q('INSERT INTO devices (user_id, token_hash, last_ip, side_door) VALUES (?, ?, ?, ?)',
+      [$uid, hash('sha256', $token), $addr, $side_door ? 1 : 0]);
     cookie_set(COOKIE_DEVICE, $token, true);
 }
 
-/** Record this address against the user's slot, so next time rule 3 recognises them. */
+/** Record this address against the user's slot, for the admin's seat menu. */
 function learn_addr(int $uid, string $addr): void
 {
     if ($addr === '') {

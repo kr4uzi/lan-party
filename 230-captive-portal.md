@@ -108,8 +108,9 @@ loc=$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 5 -H 'Host: captive.a
 - **Without internet at the party:** Android's second check, over HTTPS to Google, still
   fails. Android may then say "connected, no internet" and keep using mobile data for the
   internet, which is fine.
-- **A device whose owner signs out on it** is no longer let through, so it gets the
-  sign-in window again on the next check.
+- **The admin helping at a guest's seat** signs in at `http://lanparty/login.php` in a
+  private window. That leaves the device to its owner (`portal/README.md`, "The side
+  door").
 - **Phones use a random MAC per wifi network.** The MAC stays the same for that network,
   unless the phone is set to rotate it (iOS "Rotating", Android "per connection"). Such a
   phone needs to join again after each change.

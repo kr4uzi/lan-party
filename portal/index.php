@@ -70,7 +70,7 @@ function rules_box(): void
     <?php if (in_array('rules', $todo, true)) { rules_box(); } ?>
     <button>Continue</button>
     <p class="err"></p>
-    <p class="hint"><a href="#" onclick="signOut();return false">not you? sign out</a></p>
+    <p class="hint"><a href="login.php">not you? sign in as someone else</a></p>
 </form>
 
 <?php else: ?>
@@ -124,7 +124,6 @@ async function send(e, action) {
     else { f.querySelector('.err').textContent = j.error || 'that did not work'; }
     return false;
 }
-async function signOut() { await post('logout', {}); location.reload(); }
 // a seat on the plan picks it in the list, and the other way round
 for (const form of document.forms) {
     const sel = form.elements.seat;
@@ -181,7 +180,11 @@ for (const form of document.forms) {
             <p class="code" id="joincode"><?= h(join_code((int) $user['id'])) ?></p>
         </div>
         <p class="me">signed in as <b><?= h($user['name']) ?></b><?= $admin ? ' (admin)' : '' ?>
-           — <a href="#" onclick="doLogout();return false">sign out</a></p>
+        <?php if ((int) $user['side_door'] === 1): ?>
+           in this browser — <a href="login.php">sign out</a></p>
+        <?php else: ?>
+           — <a href="login.php">sign in as someone else</a></p>
+        <?php endif; ?>
     </aside>
 
     <section class="chat">

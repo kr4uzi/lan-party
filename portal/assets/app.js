@@ -207,11 +207,6 @@ async function say(e) {
     return false;
 }
 
-async function doLogout() {
-    await api('logout', {});
-    location.reload();
-}
-
 // --------------------------------------------------------------------- SSE
 function connect() {
     const es = new EventSource('events.php');

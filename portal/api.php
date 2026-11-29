@@ -42,7 +42,9 @@ if ($do === 'login') {
     if (!$post) {
         fail('POST required', 405);
     }
-    $u = login((string) ($body['name'] ?? ''), (string) ($body['pass'] ?? ''));
+    // side_door: login.php, this browser only; else this device becomes theirs
+    $u = login((string) ($body['name'] ?? ''), (string) ($body['pass'] ?? ''),
+               !empty($body['side_door']));
     if (!$u) {
         fail('wrong name or password', 401);
     }
