@@ -313,7 +313,11 @@ function join_code(int $uid, ?int $window = null): string
     return substr($code, 0, 4) . '-' . substr($code, 4);
 }
 
-/** The user a typed code belongs to (this window or the previous one), or null. */
+/**
+ * The user a typed code belongs to (this window or the previous one), or null. Never an
+ * admin: their code would be on the screen whenever they use the side door at a guest's
+ * seat, and anyone reading it could become the admin. Their other devices use the password.
+ */
 function join_lookup(string $typed): ?array
 {
     // forgiving input: any case, any separators, O for 0 and I/L for 1
@@ -323,7 +327,7 @@ function join_lookup(string $typed): ?array
     }
     $c = substr($c, 0, 4) . '-' . substr($c, 4);
     $now = intdiv(time(), JOIN_WINDOW);
-    foreach (all('SELECT * FROM users') as $user) {
+    foreach (all('SELECT * FROM users WHERE is_admin = 0') as $user) {
         foreach ([$now, $now - 1] as $w) {
             if (hash_equals(join_code((int) $user['id'], $w), $c)) {
                 return $user;

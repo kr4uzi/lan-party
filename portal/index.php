@@ -209,12 +209,14 @@ for (const form of document.forms) {
             </form>
         </div>
         <?php endif; ?>
+        <?php if (!$admin): /* no code for the admin: join_lookup() */ ?>
         <div class="joincode">
             <h2>Your other devices</h2>
             <p class="hint">Open the portal on your phone and enter this code (it changes every
                10 minutes):</p>
             <p class="code" id="joincode"><?= h(join_code((int) $user['id'])) ?></p>
         </div>
+        <?php endif; ?>
         <p class="me">signed in as <b><?= h($user['name']) ?></b><?= $admin ? ' (admin)' : '' ?>
         <?php if ((int) $user['side_door'] === 1): ?>
            in this browser — <a href="login.php">sign out</a></p>

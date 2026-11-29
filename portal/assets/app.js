@@ -217,7 +217,8 @@ async function saveRules(e) {
 
 // The code for a second device changes every 10 minutes; the old one keeps working for
 // another 10, so a minute's lag here is harmless.
-setInterval(async () => {
+// The admin has none (index.php).
+if ($('joincode')) setInterval(async () => {
     const j = await api('joincode', {});
     if (j.ok) $('joincode').textContent = j.code;
 }, 60000);

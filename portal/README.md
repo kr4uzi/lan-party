@@ -107,6 +107,9 @@ that the first device shows under the member list.
 - It is an HMAC of the user's id and the current ten-minute window, under a key in
   `data/join.key`. Nothing per code is stored: checking one means recomputing every
   user's code for this window and the previous one, so a code works for 10 to 20 minutes.
+- **Not for the admin.** The code is on the screen whenever the admin uses the side door
+  at a guest's seat, and whoever reads it would be the admin. Their devices use the
+  password.
 
 ## Captive portal
 

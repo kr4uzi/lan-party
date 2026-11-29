@@ -108,6 +108,11 @@ if ($do === 'finish') {
     if (in_array('rules', $todo, true)) {
         agree((int) $user['id']);
     }
+    if ((int) $user['side_door'] === 0) {
+        // finishing here is an explicit sign-in on this device: it goes through. (A cookie
+        // from before the captive portal has no MAC recorded for it yet.)
+        signed_in($user);
+    }
     out(['ok' => true]);
 }
 if (missing_steps($user)) {
@@ -115,6 +120,9 @@ if (missing_steps($user)) {
 }
 
 if ($do === 'joincode') {
+    if (is_admin($user)) {
+        fail('admins sign in with their password: no join code', 403);   // join_lookup()
+    }
     out(['ok' => true, 'code' => join_code((int) $user['id'])]);
 }
 
