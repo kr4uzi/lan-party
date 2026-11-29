@@ -31,7 +31,10 @@ function cookie_set(string $name, string $value, bool $http_only): void
         'path'     => '/',
         'httponly' => $http_only,
         'samesite' => 'Lax',
-        // No 'secure': the party LAN is plain HTTP by design.
+        // Set over HTTPS (https://<public name>/): never sent over plain HTTP, where another
+        // network's server could have the name's address. Plain HTTP (http://lanparty/, the
+        // thin clients) cannot use Secure cookies at all.
+        'secure'   => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
     ]);
 }
 

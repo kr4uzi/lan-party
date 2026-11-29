@@ -25,9 +25,9 @@ U=${U:-igel}        # login account; iPXE can override, "user" was the old defau
 IGEL_HOSTNAME=${IGEL_HOSTNAME:-igel}
 ROOT_PW=${ROOT_PW-igelpassword}   # '-' not ':-': an explicitly empty ROOT_PW locks root
 SHIM_DIR=${SHIM_DIR:-/usr/share/thinclient}
-# 100-network.md, 140-dns-dhcp.md: the party server is 10.10.0.1 and dnsmasq serves lanparty.lan.party.
-# No vhost/path for the tools is documented - site root assumed.
-PORTAL_URL=${PORTAL_URL:-http://lanparty.lan.party/}
+# 100-network.md, 140-dns-dhcp.md: the party server is 10.10.0.1 and dnsmasq answers it as
+# lanparty, in whatever domain the LAN has. The portal is at the site root (220-portal.md).
+PORTAL_URL=${PORTAL_URL:-http://lanparty/}
 ETL_DIR=${ETL_DIR:-/usr/local/bin/et-legacy}     # per 510-game-et-legacy.md
 SHARE_NAME=${SHARE_NAME:-games}   # SMB share to mount
 SHARE_HOST=${SHARE_HOST:-}        # empty: use the DHCP default gateway (the party server is

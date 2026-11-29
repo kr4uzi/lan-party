@@ -115,19 +115,24 @@ condition too, e.g. `` ```sh verify if=HAVE_WIN_ISOS ``.
 ## apply.py
 
 ```sh
-./apply.py                       # which docs apply to this server, and what they contain
-./apply.py 100-network.md        # do it: blocks in document order, then its checks
-./apply.py 1*.md                 # several docs (the shell sorts them)
-./apply.py --verify              # check everything, changes nothing
-./apply.py --verify 140-dns-dhcp.md
+sudo ./apply.py                  # every doc the env file enables, in order, each with its checks
+sudo ./apply.py 100-network.md   # only that doc
+sudo ./apply.py 1*.md            # several docs (the shell sorts them)
+./apply.py --list                # which docs apply to this server; changes nothing
+sudo ./apply.py --verify         # check everything, changes nothing
+sudo ./apply.py --verify 140-dns-dhcp.md
 ./apply.py --extract 1*.md | shellcheck -s bash -
 ```
 
-It never applies anything on its own: without docs it only lists, and the order is
-whatever you name. Applying stops at the first block that fails. `manual` blocks are
-printed for you to do. The doc's checks run afterwards either way: if they pass, the
-manual steps were evidently done already; if they fail, applying stops there -- do the
-steps, then `--verify` the doc. With `LANPARTY_HOOKS=dir`, a script `dir/NNN.sh` does doc NNN's
-manual steps instead (that is how a VM gets them done).
+`/etc/lanparty/env` decides what applies: docs and blocks whose condition it does not meet
+are skipped. Running it again is cheap -- files that are already right stay untouched,
+downloads and builds are skipped once done -- but it restarts services (dnsmasq, Apache,
+...), so mid-party, name the doc instead. Applying stops at the first block that fails.
+`manual` blocks are printed for you to do. The doc's checks run afterwards either way: if
+they pass, the manual steps were evidently done already; if they fail, the run goes on
+with the next doc and lists the open steps at the end -- do them, then `--verify` the doc.
+(That is what lets `120-firewall.md` apply before `100-network.md`'s reboot.) With
+`LANPARTY_HOOKS=dir`, a script `dir/NNN.sh` does doc NNN's manual steps instead (that is
+how a VM gets them done).
 
 `LANPARTY_ENV` points at a different env file (default `/etc/lanparty/env`).

@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Run the tagged code blocks of the numbered setup docs (README.md explains the tags).
 
-  ./apply.py                      list every doc and whether it applies to this server
-  ./apply.py 100-network.md ...   apply the named docs, then run their verify blocks
+  ./apply.py                      apply every doc the env file enables, in order
+  ./apply.py 100-network.md ...   apply only the named docs (in the order named)
+  ./apply.py --list               which docs apply to this server; changes nothing
   ./apply.py --verify [doc ...]   only the verify blocks; no docs = all docs
   ./apply.py --extract doc ...    print the shell blocks (| shellcheck -s bash -)
 
-It knows nothing about order or content: what to apply, and when, is up to you.
+The env file decides what applies: a doc or block whose condition it does not meet is
+skipped. A doc whose manual steps are still open does not stop the run; they are listed
+at the end.
 
   LANPARTY_ENV    the server description (default /etc/lanparty/env)
   LANPARTY_HOOKS  directory with NNN.sh scripts that stand in for doc NNN's manual
                   blocks (a VM supplies them; a person does the manual steps instead)
 
-Exit status: the number of failed blocks (applying stops at the first failure).
+Exit status: the number of failed blocks (applying stops at the first failed block).
 """
 import argparse
 import os
@@ -245,6 +248,7 @@ def main():
     g = p.add_mutually_exclusive_group()
     g.add_argument("--verify", action="store_true", help="only run verify blocks")
     g.add_argument("--extract", action="store_true", help="print the shell blocks")
+    g.add_argument("--list", action="store_true", help="list the docs and whether they apply")
     p.add_argument("docs", nargs="*", type=Path)
     args = p.parse_args()
     # our lines and the blocks' own output must interleave in the right order
@@ -272,16 +276,17 @@ def main():
         env = read_env(env_path)
     except PermissionError:
         print(f"cannot read {env_path}: only root may (run with sudo)", file=sys.stderr)
-        if args.docs or args.verify:
+        if not args.list:
             return 2
         env = {}
     except OSError:
         print(f"no env file at {env_path} (set LANPARTY_ENV, see 000-server.md)", file=sys.stderr)
-        if args.docs or args.verify:
+        if not args.list:
             return 2
         env = {}
 
     runner = Runner(env, os.environ.get("LANPARTY_HOOKS", ""))
+    pending = []  # docs whose manual steps are still open
     for path in docs:
         doc = parse_doc(path)
         if not holds(doc.requires, env):
@@ -289,17 +294,26 @@ def main():
             continue
         if args.verify:
             runner.verify(doc)
-        elif args.docs:
-            result = runner.apply(doc)
-            if result != "ok":
-                print(f"stopped at {doc.name}" + (": do its manual steps first" if result == "manual" else ""))
-                break
-        else:
+        elif args.list:
             kinds = {}
             for b in doc.blocks:
                 kinds[b.kind] = kinds.get(b.kind, 0) + 1
             summary = ", ".join(f"{n} {k}" for k, n in kinds.items()) or "nothing to run"
             print(f"apply {doc.name} ({summary})")
+        else:
+            result = runner.apply(doc)
+            if result == "manual":
+                # e.g. 100-network.md before its reboot: the docs after it still apply
+                # (120-firewall.md must, before that reboot)
+                pending.append(doc.name)
+            elif result != "ok":
+                print(f"stopped at {doc.name}")
+                break
+    if args.list:
+        print("\nOnly the list: nothing was applied. sudo ./apply.py applies all of them.")
+    if pending:
+        print("\nManual steps still open (MANUAL above), then check again:\n"
+              f"  sudo ./apply.py --verify {' '.join(pending)}")
     return min(runner.failed, 255)
 
 

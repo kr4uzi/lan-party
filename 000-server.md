@@ -63,11 +63,12 @@ AP_CHANNEL=6                                      # configure.py suggests the qu
 AP_HW_MODE=g                                      # g: 2.4 GHz (channels 1-13), a: 5 GHz (36 and up)
 AP_PASSPHRASE=                                    # 8 to 63 characters
 
-# 210-tls.md -- the public name with a Let's Encrypt certificate; empty: no HTTPS
+# 210-tls.md, 140-dns-dhcp.md -- the public name with a Let's Encrypt certificate, also the
+# party LAN's domain; empty: no HTTPS, and the LAN's domain is home.arpa
 PUBLIC_NAME=lan.example.com
 
 # 420-pxe-thinclient.md -- the same for every client; left out: igel-build.sh's default
-#PORTAL_URL=http://lanparty.lan.party/            # the browser homepage
+#PORTAL_URL=http://lanparty/                      # the browser homepage
 #IGEL_HOSTNAME=auto                               # auto: igel-<last 6 digits of the MAC>
 #SHARE_NAME=games                                 # SMB share mounted at /media/lan
 #SHARE_HOST=                                      # empty: the DHCP default gateway

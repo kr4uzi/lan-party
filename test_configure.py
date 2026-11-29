@@ -155,7 +155,7 @@ class Docs(unittest.TestCase):
         ref = {v.name: v for v in c.scan_env_reference()}
         self.assertTrue(ref["PORTAL_URL"].optional)
         self.assertEqual(ref["PORTAL_URL"].doc, "420-pxe-thinclient.md")
-        self.assertEqual(ref["PORTAL_URL"].example, "http://lanparty.lan.party/")
+        self.assertEqual(ref["PORTAL_URL"].example, "http://lanparty/")
         self.assertFalse(ref["LAN_MACS"].optional)
         self.assertIn("partylan0", ref["LAN_MACS"].help)
         self.assertEqual(ref["BOND_MODE"].example, "balance-tlb")

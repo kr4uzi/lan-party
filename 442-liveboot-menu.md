@@ -3,7 +3,7 @@
 
 > **Not runnable from this repository yet.** The boot service (`winlive-boot.py`) is being
 > rewritten, and the test bench scripts this doc refers to under `test/` (`directory.sh`,
-> `pvm.sh`) are lost. Its blocks are not tagged: `apply.py` only lists this doc.
+> `pvm.sh`) are lost. Its blocks are not tagged: `apply.py` has nothing to run in it.
 
 How the winlive live boot (`test/winlive-boot.py`, the "boot service") sits in
 the menu chain `autoexec.ipxe` -> `win/menu.php`, behind a login. The changes

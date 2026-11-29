@@ -10,7 +10,7 @@
                                   VMs); every question it does not answer gets its default
 
 It reads the current file first, so running it again changes it. It applies nothing:
-the summary names the docs to run next with ./apply.py. Besides the env file it writes
+sudo ./apply.py does (the summary also names just the docs that changed). Besides the env file it writes
 only the venue networks of the wifi uplink (wpa_supplicant-partywifi.conf).
 
   LANPARTY_ENV    the env file (default /etc/lanparty/env)
@@ -1570,8 +1570,9 @@ class Wizard:
             # partywan becomes partywan0: the firewall must know it before 100's reboot
             changed = ["120-firewall.md"] + [n for n in changed if n != "120-firewall.md"]
         self.ui.info("done", "Written",
-                     f"{self.out_path} is written.\n\nNext, apply what changed:\n"
-                     f"  sudo ./apply.py {' '.join(changed) or '(nothing changed)'}\n\n"
+                     f"{self.out_path} is written.\n\nNext, apply it:\n  sudo ./apply.py\n"
+                     + (f"or only what changed:\n  sudo ./apply.py {' '.join(changed)}\n\n"
+                        if changed and self.old else "\n") +
                      "New network names (100-network.md) take effect after a reboot.")
 
     def changed_docs(self, docs):
@@ -1587,6 +1588,8 @@ class Wizard:
                 out.add(v.doc)
         if keys & {"WIFI_MAC", "AP_MAC", "WAN_MAC", "WAN_MACS", "LAN_MACS", "LAN_SPEED", "BOND_MODE"}:
             out.add("100-network.md")
+        if "PUBLIC_NAME" in keys:
+            out.add("140-dns-dhcp.md")  # the LAN's domain
         for f in feats:
             out |= {n for n in applying for d in self.feats.get(f, Feature(f)).docs if n.startswith(d)}
         if self.wpa_dirty():

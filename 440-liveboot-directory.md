@@ -4,7 +4,7 @@
 
 > **Not runnable from this repository yet.** The boot service (`winlive-boot.py`) is being
 > rewritten, and the test bench scripts this doc refers to under `test/` (`directory.sh`,
-> `pvm.sh`) are lost. Its blocks are not tagged: `apply.py` only lists this doc.
+> `pvm.sh`) are lost. Its blocks are not tagged: `apply.py` has nothing to run in it.
 
 The accounts behind the Windows Live login (`442-liveboot-menu.md`): a Samba Active
 Directory domain controller on the party server, so one account works for
@@ -136,7 +136,8 @@ between the LAN interface and `ve-dc` through.
 ### DNS
 
 The DC is authoritative for `ad.lan.krauzi.de`; dnsmasq forwards that zone
-to it, next to `local=/lan.party/` (`140-dns-dhcp.md`). The boot service needs
+to it; the more specific `server=` wins over the LAN domain's `local=`
+(`140-dns-dhcp.md`). The boot service needs
 it too: it connects to `ldaps://dc.ad.lan.krauzi.de`, the name the DC's TLS
 certificate is issued to.
 
