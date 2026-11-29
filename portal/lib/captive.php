@@ -1,0 +1,204 @@
+<?php
+// The captive portal: which devices are through, the rules, and the join code a second
+// device signs in with. README.md, "Captive portal", explains the design.
+
+require_once __DIR__ . '/db.php';
+
+const DEFAULT_RULES = "Don't do stupid shit, please. Thanks!";
+const JOIN_WINDOW   = 600;                                // a join code lasts 10-20 minutes
+const JOIN_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'; // Crockford's base32: no I L O U
+
+/**
+ * The MAC behind a client address, from the kernel's neighbour table (IPv4 and IPv6
+ * alike). It is in there: the client has just talked to us. Null for anything not on the
+ * LAN (the server itself, a routed address).
+ */
+function mac_of(string $addr): ?string
+{
+    if (!filter_var($addr, FILTER_VALIDATE_IP)) {
+        return null;
+    }
+    $out = [];
+    exec('ip neigh show to ' . escapeshellarg($addr) . ' 2>/dev/null', $out);
+    foreach ($out as $line) {
+        if (preg_match('/\blladdr ([0-9a-f]{2}(?::[0-9a-f]{2}){5})\b/i', $line, $m)) {
+            return strtolower($m[1]);
+        }
+    }
+    return null;
+}
+
+/** This device is the user's: the captive check lets it through from now on. */
+function learn_mac(int $uid, string $addr): void
+{
+    $mac = mac_of($addr);
+    if ($mac === null) {
+        return;
+    }
+    q('INSERT INTO macs (mac, user_id, last_ip) VALUES (?, ?, ?)
+       ON CONFLICT(mac) DO UPDATE SET user_id = excluded.user_id, last_ip = excluded.last_ip,
+                                      last_seen = CURRENT_TIMESTAMP',
+      [$mac, $uid, $addr]);
+}
+
+/** Signing out on a device also stops the captive check knowing it. */
+function forget_mac(string $addr): void
+{
+    $mac = mac_of($addr);
+    if ($mac !== null) {
+        q('DELETE FROM macs WHERE mac = ?', [$mac]);
+    }
+}
+
+/** The user who signed in on this device last, or null. */
+function mac_user(string $addr): ?array
+{
+    $mac = mac_of($addr);
+    return $mac === null ? null
+        : one('SELECT u.* FROM macs m JOIN users u ON u.id = m.user_id WHERE m.mac = ?', [$mac]);
+}
+
+function seats_exist(): bool
+{
+    return one("SELECT 1 FROM slots WHERE kind = 'seat' LIMIT 1") !== null;
+}
+
+/** What the user still has to do before their devices are through: [] when nothing. */
+function missing_steps(array $user): array
+{
+    if ((int) $user['is_admin'] === 1) {
+        return [];   // the admin wrote the rules and sits at the server slot
+    }
+    $todo = [];
+    if (seats_exist() && !one('SELECT 1 FROM slots WHERE user_id = ?', [$user['id']])) {
+        $todo[] = 'seat';
+    }
+    if (empty($user['agreed_at'])) {
+        $todo[] = 'rules';
+    }
+    return $todo;
+}
+
+/** The captive check: has someone who has finished registering signed in on this device? */
+function device_through(string $addr): bool
+{
+    $user = mac_user($addr);
+    return $user !== null && missing_steps($user) === [];
+}
+
+/** Take a free seat; false if it is taken (or no seat). One seat per person. */
+function take_seat(int $uid, int $slot_id): bool
+{
+    $ok = q("UPDATE slots SET user_id = ? WHERE id = ? AND kind = 'seat' AND user_id IS NULL",
+            [$uid, $slot_id])->rowCount() === 1;
+    if ($ok) {
+        q('UPDATE slots SET user_id = NULL WHERE user_id = ? AND id <> ?', [$uid, $slot_id]);
+        bump_revision();
+    }
+    return $ok;
+}
+
+function agree(int $uid): void
+{
+    q('UPDATE users SET agreed_at = CURRENT_TIMESTAMP WHERE id = ? AND agreed_at IS NULL', [$uid]);
+}
+
+function rules_text(): string
+{
+    $row = one("SELECT value FROM settings WHERE key = 'rules'");
+    return $row ? $row['value'] : DEFAULT_RULES;
+}
+
+function rules_set(string $text): void
+{
+    q("INSERT INTO settings (key, value) VALUES ('rules', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value", [$text]);
+}
+
+/** Free seats for the seat picker; occupied ones are shown, without names. */
+function seat_choices(): array
+{
+    return all("SELECT id, label, x, y, w, h, user_id IS NULL AS free
+                FROM slots WHERE kind = 'seat' ORDER BY label COLLATE NOCASE, id");
+}
+
+// --- join codes. Nothing is stored: a code is an HMAC of the user and the current
+// ten-minute window under a key in data/, so the server recomputes it to check one.
+
+function join_key(): string
+{
+    $file = PORTAL_DATA . '/join.key';
+    $key = @file_get_contents($file);
+    if ($key === false || strlen($key) !== 32) {
+        $key = random_bytes(32);
+        $tmp = $file . '.' . getmypid();
+        file_put_contents($tmp, $key);
+        chmod($tmp, 0600);
+        rename($tmp, $file);   // two first requests at once: one key wins, both read it
+        $key = file_get_contents($file);
+    }
+    return $key;
+}
+
+/** 8 characters (40 bits), shown as XXXX-XXXX. */
+function join_code(int $uid, ?int $window = null): string
+{
+    $window ??= intdiv(time(), JOIN_WINDOW);
+    $mac = hash_hmac('sha256', "join:$uid:$window", join_key(), true);
+    $bits = '';
+    foreach (str_split(substr($mac, 0, 5)) as $byte) {
+        $bits .= str_pad(decbin(ord($byte)), 8, '0', STR_PAD_LEFT);
+    }
+    $code = '';
+    foreach (str_split($bits, 5) as $chunk) {
+        $code .= JOIN_ALPHABET[bindec($chunk)];
+    }
+    return substr($code, 0, 4) . '-' . substr($code, 4);
+}
+
+/** The user a typed code belongs to (this window or the previous one), or null. */
+function join_lookup(string $typed): ?array
+{
+    // forgiving input: any case, any separators, O for 0 and I/L for 1
+    $c = strtr(strtoupper(preg_replace('/[^0-9a-z]/i', '', $typed)), 'OIL', '011');
+    if (strlen($c) !== 8) {
+        return null;
+    }
+    $c = substr($c, 0, 4) . '-' . substr($c, 4);
+    $now = intdiv(time(), JOIN_WINDOW);
+    foreach (all('SELECT * FROM users') as $user) {
+        foreach ([$now, $now - 1] as $w) {
+            if (hash_equals(join_code((int) $user['id'], $w), $c)) {
+                return $user;
+            }
+        }
+    }
+    return null;
+}
+
+// --- the operating systems' connectivity checks (captive.php)
+
+/**
+ * What each check expects when the network is open, by host name. These names resolve to
+ * the server on the LAN (230-captive-portal.md); any other answer, here a redirect to the
+ * portal, makes the device show its sign-in window.
+ */
+function probe_success(string $host, string $path): array
+{
+    $host = strtolower(preg_replace('/:\d+$/', '', $host));
+    return match ($host) {
+        'captive.apple.com'
+            => [200, 'text/html', '<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>'],
+        'www.msftconnecttest.com'
+            => [200, 'text/plain', 'Microsoft Connect Test'],
+        'www.msftncsi.com'
+            => [200, 'text/plain', 'Microsoft NCSI'],
+        'detectportal.firefox.com' => str_starts_with($path, '/canonical.html')
+            ? [200, 'text/html', '<meta http-equiv="refresh" content="0;url=https://support.mozilla.org/kb/captive-portal"/>']
+            : [200, 'text/plain', "success\n"],
+        'nmcheck.gnome.org'
+            => [200, 'text/plain', "NetworkManager is online\n"],
+        // Android (generate_204 on all of these), Ubuntu's NetworkManager
+        default => [204, '', ''],
+    };
+}

@@ -49,6 +49,32 @@ if ($do === 'login') {
     out(['ok' => true, 'name' => $u['name'], 'admin' => (int) $u['is_admin'] === 1]);
 }
 
+if ($do === 'register') {
+    if (!$post) {
+        fail('POST required', 405);
+    }
+    if (empty($body['agree'])) {
+        fail('accept the rules first');
+    }
+    $u = register((string) ($body['name'] ?? ''), (string) ($body['pass'] ?? ''),
+                  (int) ($body['seat'] ?? 0));
+    if (is_string($u)) {
+        fail($u);
+    }
+    out(['ok' => true, 'name' => $u['name']]);
+}
+
+if ($do === 'join') {
+    if (!$post) {
+        fail('POST required', 405);
+    }
+    $u = join_with_code((string) ($body['code'] ?? ''));
+    if (!$u) {
+        fail('unknown or expired code: get the current one on your other device', 401);
+    }
+    out(['ok' => true, 'name' => $u['name']]);
+}
+
 if (!$user) {
     fail('not identified', 401);
 }
@@ -56,6 +82,32 @@ if (!$user) {
 if ($do === 'logout') {
     logout();
     out(['ok' => true]);
+}
+
+// Signed in, but not finished registering (an account from before, or one the admin made):
+// the seat and the rules, then everything else
+if ($do === 'finish') {
+    if (!$post) {
+        fail('POST required', 405);
+    }
+    $todo = missing_steps($user);
+    if (in_array('rules', $todo, true) && empty($body['agree'])) {
+        fail('accept the rules first');
+    }
+    if (in_array('seat', $todo, true) && !take_seat((int) $user['id'], (int) ($body['seat'] ?? 0))) {
+        fail('pick a free seat');
+    }
+    if (in_array('rules', $todo, true)) {
+        agree((int) $user['id']);
+    }
+    out(['ok' => true]);
+}
+if (missing_steps($user)) {
+    fail('finish registering first (seat, rules)', 403);
+}
+
+if ($do === 'joincode') {
+    out(['ok' => true, 'code' => join_code((int) $user['id'])]);
 }
 
 if ($do === 'state') {
@@ -155,6 +207,14 @@ switch ($do) {
         q('INSERT INTO users (name, pass_hash, is_admin) VALUES (?, ?, 0)',
           [$n, password_hash($p, PASSWORD_DEFAULT)]);
         out(['ok' => true, 'id' => (int) db()->lastInsertId()]);
+
+    case 'rules.set':
+        $text = trim((string) ($body['rules'] ?? ''));
+        if ($text === '') {
+            fail('the rules cannot be empty');
+        }
+        rules_set(mb_substr($text, 0, 4000));
+        out(['ok' => true]);
 }
 
 fail('unknown action: ' . $do, 404);

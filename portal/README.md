@@ -46,54 +46,96 @@ See `220-portal.md` in the repository root.
 ## How people are identified
 
 The goal is that nobody has to log in twice and the admin can see who sits where. Given
-that `REMOTE_ADDR` rotates, identity is a cookie and the address is a *hint*:
+that `REMOTE_ADDR` rotates, identity is a cookie, and the device's MAC and address are
+*hints*:
 
 1. **Valid device cookie** → that person. Survives address changes, reboots, and the
    browser switching between IPv4 and IPv6.
-2. **Otherwise, if `REMOTE_ADDR` matches an address already learned for an occupied
+2. **Otherwise, if someone signed in on this device before** (its MAC, from the kernel's
+   neighbour table, is in `macs`) → that person, with a new cookie. This covers the
+   captive sign-in window, which has a cookie jar of its own, and a second browser on the
+   same machine. It never signs anyone in as the admin: helping at someone's seat must not
+   leave that machine signed in as the admin.
+3. **Otherwise, if `REMOTE_ADDR` matches an address already learned for an occupied
    slot** → log them in as that person and set a cookie. This is the "they are sitting at
    a known seat" case.
-3. **Otherwise** → ask for name and password. On success the cookie is bound *and the
-   current address is recorded against their slot*, so the next arrival from that address
-   is case 2. If they have no slot yet, they claim a free one matching their address.
-4. **The admin** is always shown at the `server` slot, wherever they actually connected
+4. **Otherwise** → register, join with a code, or sign in (below). On success, the cookie
+   is bound, and the MAC and the current address are recorded, so that the next arrival
+   from this device is case 2 or 3. A user without a slot who signs in claims a free one
+   matching their address, if there is one.
+5. **The admin** is always shown at the `server` slot, wherever they actually connected
    from.
 
-A phone is the same person as their laptop: they log in with the same name and password
-and stay shown at their seat. There is no second slot and no second member-list entry.
+**Registering** is done by the guests themselves: a name, a password, a free seat picked on
+the room plan (or from the list beside it), and the rules accepted. Until a person has a
+seat and has accepted the rules, the portal shows only that step and nothing else. This
+also applies to an account the admin made, or one from before registering existed. If
+there are no seats, nobody needs one. The admin is exempt: they wrote the rules and sit
+at the server slot.
 
-Addresses accumulate per slot (IPv4, the DHCPv6 lease, each SLAAC address), which is why
-`slot_addrs` is its own table. Stale ones are harmless; the admin view lists them.
+**A second device** (a phone) is the same person: no second slot and no second member-list
+entry. It signs in with the name and password, or more easily with the **join code**
+that the first device shows under the member list.
+- The code is 8 characters, `XXXX-XXXX` (40 bits), in Crockford's base32: no I, L, O or
+  U, any case, and the dash is optional.
+- It is an HMAC of the user's id and the current ten-minute window, under a key in
+  `data/join.key`. Nothing per code is stored: checking one means recomputing every
+  user's code for this window and the previous one, so a code works for 10 to 20 minutes.
+
+## Captive portal
+
+With `230-captive-portal.md`, dnsmasq points the operating systems' connectivity checks
+(`captive.apple.com`, `connectivitycheck.gstatic.com`, `www.msftconnecttest.com`, ...)
+at the server, over IPv4 only, and Apache hands them to `captive.php`:
+
+- **The device's MAC belongs to someone who has finished registering:** the check gets the
+  answer it expects ("Success", a 204, ...), and the device considers the network open.
+- **Anything else:** a redirect to `http://lanparty/`, so the device shows the portal in
+  its sign-in window. Registering there, or joining with the code, records the MAC. The
+  device checks again and closes the window.
+
+**"Seen" is the MAC, not the address or a cookie.**
+- The check carries no cookie of ours, because it is for another host name.
+- The address it comes from (IPv4) is not the one the browser uses (usually IPv6).
+- The MAC is the same for both, and `ip neigh` finds it for either. Phones randomise their
+  MAC, but per network, so it stays the same at the party.
+
+**Signing out removes the MAC.** The device is then captive again, and rule 2 no longer
+signs it back in.
 
 ## Files
 
 | | |
 |---|---|
 | `index.php` | identification, then renders the one page |
-| `api.php` | JSON over `?do=` — login, slot CRUD, board upload, send message |
+| `api.php` | JSON over `?do=` — register, join, login, slot CRUD, board upload, send message |
 | `events.php` | the SSE stream: messages, presence, slot moves |
 | `lib/db.php` | opens SQLite, creates the schema if absent, WAL mode |
-| `lib/auth.php` | the four rules above, cookies, CSRF |
+| `lib/auth.php` | the rules above, registering, cookies, CSRF |
 | `lib/slots.php` | slot queries and the address→slot lookup |
+| `lib/captive.php` | MACs, the registration steps, the rules, join codes, the checks' answers |
+| `captive.php` | answers the connectivity checks (see "Captive portal") |
 | `lib/admin.php` | CLI: `create-admin`, `reset-password` |
 | `assets/app.js` | board dragging, `EventSource`, chat. Vanilla, no framework |
 | `assets/app.css` | the 4x4 grid |
-| `plan.php` | serves the uploaded plan, so the data directory needs no URL |
+| `plan.php` | serves the uploaded plan, so the data directory needs no URL; public, for the seat picker |
 | `portal.conf` | Apache config |
-| `data/` | `portal.sqlite3` and the uploaded plan. Denied to the web, not in git |
+| `data/` | `portal.sqlite3`, the uploaded plan, `join.key`. Denied to the web, not in git |
 
 ## Data model
 
 SQLite in WAL mode, so the SSE readers never block the writer. Created on first connect.
 
 ```sql
-users(id, name UNIQUE, pass_hash, is_admin, created_at)
+users(id, name UNIQUE, pass_hash, is_admin, created_at, agreed_at)
 slots(id, label, x, y, w, h, kind, user_id)     -- kind: 'seat' | 'server'
 slot_addrs(slot_id, addr, last_seen)            -- several per slot, see above
 devices(id, user_id, token_hash, last_ip, last_seen)
 messages(id, user_id, body, created_at)
 presence(user_id PRIMARY KEY, last_seen, last_ip)
 board(id=1, image_path, image_w, image_h, updated_at)
+macs(mac PRIMARY KEY, user_id, last_ip, last_seen)  -- the devices someone signed in on
+settings(key PRIMARY KEY, value)                   -- 'rules'
 ```
 
 `slots.x/y/w/h` are **fractions of the image** (0.0-1.0), not pixels, so the board scales
@@ -136,7 +178,7 @@ PHP_CLI_SERVER_WORKERS=8 php -S 127.0.0.1:8080
 test and a missing path is answered with `index.php` rather than a 404. Both are fine on
 a local scratch database; neither happens under Apache.
 
-One quirk to expect: everything arrives from `127.0.0.1`, which rule 2 will treat as a
+One quirk to expect: everything arrives from `127.0.0.1`, which rule 3 will treat as a
 known address once any user has logged in from it, so a "logged out" browser still gets
 recognised. Clear `slot_addrs` to test the unauthenticated paths.
 
@@ -158,7 +200,7 @@ Then open two browsers. Things worth checking by hand:
 - a message appears in the other window within ~250 ms
 - the page stays responsive *while* the stream is open (trap 1)
 - pulling the network reconnects by itself, with no gap in the chat (trap 4)
-- clearing the cookie but keeping the address still identifies you (rule 2)
+- clearing the cookie but keeping the address still identifies you (rule 3)
 - keeping the cookie while the address changes still identifies you (rule 1, the SLAAC
   case — simulate by restarting the dev server on a different interface)
 - a non-admin cannot move a slot *server-side*, not merely in the UI

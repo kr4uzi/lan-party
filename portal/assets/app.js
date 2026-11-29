@@ -143,6 +143,20 @@ async function uploadPlan(e) {
     return false;
 }
 
+async function saveRules(e) {
+    e.preventDefault();
+    const j = await api('rules.set', { rules: e.target.rules.value });
+    alert(j.ok ? 'Saved: new registrations accept this text.' : (j.error || 'not saved'));
+    return false;
+}
+
+// The code for a second device changes every 10 minutes; the old one keeps working for
+// another 10, so a minute's lag here is harmless.
+setInterval(async () => {
+    const j = await api('joincode', {});
+    if (j.ok) $('joincode').textContent = j.code;
+}, 60000);
+
 // ----------------------------------------------------------------- members
 function renderMembers(list) {
     MEMBERS = list;

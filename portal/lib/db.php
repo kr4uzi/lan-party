@@ -98,7 +98,28 @@ function schema(PDO $pdo): void
             id  INTEGER PRIMARY KEY CHECK (id = 1),
             rev INTEGER NOT NULL DEFAULT 0
         );
+
+        -- The devices a person has used, by MAC: what the captive check knows them by
+        -- (lib/captive.php). A MAC belongs to whoever signed in on it last.
+        CREATE TABLE IF NOT EXISTS macs (
+            mac       TEXT PRIMARY KEY,
+            user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            last_ip   TEXT NOT NULL DEFAULT '',
+            last_seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        -- key/value: 'rules', the text everyone accepts when they register
+        CREATE TABLE IF NOT EXISTS settings (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
         SQL);
+
+    // Columns added after the first release: a database from then has the table already
+    $cols = array_column($pdo->query('PRAGMA table_info(users)')->fetchAll(), 'name');
+    if (!in_array('agreed_at', $cols, true)) {
+        $pdo->exec('ALTER TABLE users ADD COLUMN agreed_at TEXT');   // accepted the rules
+    }
 
     $pdo->exec("INSERT OR IGNORE INTO board (id) VALUES (1)");
     $pdo->exec("INSERT OR IGNORE INTO revision (id, rev) VALUES (1, 0)");

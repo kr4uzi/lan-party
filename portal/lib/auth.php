@@ -5,6 +5,7 @@
 // device cookie is the identity, and CSRF uses double-submit instead.
 
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/captive.php';
 
 const COOKIE_DEVICE = 'portal_device';
 const COOKIE_CSRF   = 'portal_csrf';
@@ -38,7 +39,7 @@ function cookie_set(string $name, string $value, bool $http_only): void
     ]);
 }
 
-/** Rules 1 and 2 from the README: cookie first, then a learned address. */
+/** Rules 1 to 3 from the README: cookie first, then the device's MAC, then a learned address. */
 function current_user(): ?array
 {
     $addr = client_addr();
@@ -58,11 +59,23 @@ function current_user(): ?array
             }
             touch_presence((int) $user['id'], $addr);
             learn_addr((int) $user['id'], $addr);
+            learn_mac((int) $user['id'], $addr);
             return $user;
         }
     }
 
-    // Rule 2: this address is already known for an occupied slot, so it is them.
+    // Rule 2: someone signed in on this device before (the captive window has cookies of
+    // its own, a phone's browser others). Not the admin: helping at someone's seat must
+    // not leave that machine signed in as the admin.
+    $user = mac_user($addr);
+    if ($user && (int) $user['is_admin'] !== 1) {
+        bind_device((int) $user['id'], $addr);
+        touch_presence((int) $user['id'], $addr);
+        learn_addr((int) $user['id'], $addr);
+        return $user;
+    }
+
+    // Rule 3: this address is already known for an occupied slot, so it is them.
     $user = one(
         'SELECT u.* FROM slot_addrs a
             JOIN slots s ON s.id = a.slot_id
@@ -73,6 +86,7 @@ function current_user(): ?array
     if ($user) {
         bind_device((int) $user['id'], $addr);
         touch_presence((int) $user['id'], $addr);
+        learn_mac((int) $user['id'], $addr);
         return $user;
     }
 
@@ -91,8 +105,65 @@ function login(string $name, string $pass): ?array
         pin_admin_to_server((int) $user['id']);
     }
     claim_slot((int) $user['id'], $addr);
-    learn_addr((int) $user['id'], $addr);   // rule 3: remember where they are
+    signed_in($user);
+    return $user;
+}
+
+/** Everything a sign-in remembers about this device (rules 2 and 3 next time). */
+function signed_in(array $user): void
+{
+    $addr = client_addr();
+    learn_addr((int) $user['id'], $addr);
+    learn_mac((int) $user['id'], $addr);
     touch_presence((int) $user['id'], $addr);
+}
+
+/** Self-registration: name, password, a free seat (if there are seats) and the rules. */
+function register(string $name, string $pass, int $slot_id): array|string
+{
+    $name = trim($name);
+    if ($name === '' || mb_strlen($name) > 40) {
+        return 'a name is required (at most 40 characters)';
+    }
+    if (strlen($pass) < 4) {
+        return 'the password needs at least 4 characters';
+    }
+    if (seats_exist() && !one("SELECT 1 FROM slots WHERE id = ? AND kind = 'seat' AND user_id IS NULL", [$slot_id])) {
+        return 'pick a free seat';
+    }
+    db()->beginTransaction();
+    try {
+        if (one('SELECT id FROM users WHERE name = ?', [$name])) {
+            db()->rollBack();
+            return 'that name is taken';
+        }
+        q('INSERT INTO users (name, pass_hash, agreed_at) VALUES (?, ?, CURRENT_TIMESTAMP)',
+          [$name, password_hash($pass, PASSWORD_DEFAULT)]);
+        $uid = (int) db()->lastInsertId();
+        if (seats_exist() && !take_seat($uid, $slot_id)) {
+            db()->rollBack();
+            return 'someone just took that seat, pick another';
+        }
+        db()->commit();
+    } catch (Throwable $e) {
+        db()->rollBack();
+        throw $e;
+    }
+    $user = one('SELECT * FROM users WHERE id = ?', [$uid]);
+    bind_device($uid, client_addr());
+    signed_in($user);
+    return $user;
+}
+
+/** A second device signs in with the code the first one shows: no password, no seat. */
+function join_with_code(string $code): ?array
+{
+    $user = join_lookup($code);
+    if (!$user) {
+        return null;
+    }
+    bind_device((int) $user['id'], client_addr());
+    signed_in($user);
     return $user;
 }
 
@@ -102,6 +173,7 @@ function logout(): void
     if ($token !== '') {
         q('DELETE FROM devices WHERE token_hash = ?', [hash('sha256', $token)]);
     }
+    forget_mac(client_addr());   // or rule 2 signs this device straight back in
     setcookie(COOKIE_DEVICE, '', ['expires' => 1, 'path' => '/']);
 }
 
@@ -113,7 +185,7 @@ function bind_device(int $uid, string $addr): void
     cookie_set(COOKIE_DEVICE, $token, true);
 }
 
-/** Record this address against the user's slot, so next time rule 2 recognises them. */
+/** Record this address against the user's slot, so next time rule 3 recognises them. */
 function learn_addr(int $uid, string $addr): void
 {
     if ($addr === '') {
