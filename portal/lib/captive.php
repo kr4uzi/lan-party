@@ -29,12 +29,12 @@ function mac_of(string $addr): ?string
 }
 
 /**
- * The captive check lets this device through from now on. $claim: an explicit sign-in on
- * it (registering, the join code, name and password) makes it this user's even if it was
- * someone else's. Without, a cookie only records a MAC nobody has yet: another browser
- * still holding the previous owner's cookie must not take the device back.
+ * An explicit sign-in on this device (registering, the join code, name and password): it
+ * is this user's from now on, even if it was someone else's, and the captive check lets
+ * it through. Only these record a MAC. A cookie never does: an old cookie would take a
+ * handed-over device back, or bring back one the admin removed.
  */
-function learn_mac(int $uid, string $addr, bool $claim = true): void
+function learn_mac(int $uid, string $addr): void
 {
     $mac = mac_of($addr);
     if ($mac === null) {
@@ -45,9 +45,18 @@ function learn_mac(int $uid, string $addr, bool $claim = true): void
        ON CONFLICT(mac) DO UPDATE SET
            unlocked = CASE WHEN macs.user_id = excluded.user_id THEN macs.unlocked ELSE 0 END,
            label = CASE WHEN macs.user_id = excluded.user_id THEN macs.label ELSE '' END,
-           user_id = excluded.user_id, last_ip = excluded.last_ip, last_seen = CURRENT_TIMESTAMP"
-      . ($claim ? '' : ' WHERE macs.user_id = excluded.user_id'),
+           user_id = excluded.user_id, last_ip = excluded.last_ip, last_seen = CURRENT_TIMESTAMP",
       [$mac, $uid, $addr]);
+}
+
+/** A cookie on the owner's device: when and where it was last seen (the Devices dialog). */
+function touch_mac(int $uid, string $addr): void
+{
+    $mac = mac_of($addr);
+    if ($mac !== null) {
+        q('UPDATE macs SET last_ip = ?, last_seen = CURRENT_TIMESTAMP WHERE mac = ? AND user_id = ?',
+          [$addr, $mac, $uid]);
+    }
 }
 
 /** The user who signed in on this device last, or null. */
@@ -148,17 +157,33 @@ function internet_sync_if_changed(): void
     if ($cmd === '') {
         return;   // 230-captive-portal.md is not applied: no firewall to keep in step
     }
-    [$mode, $macs] = internet_state();
-    $state = $mode . "\n" . implode("\n", $macs) . "\n";
-    $file = PORTAL_DATA . '/internet.state';
-    if (@file_get_contents($file) === $state) {
+    // One at a time, from reading the state to writing it down: two syncs finishing in the
+    // other order would leave the older list in the firewall and the newer one in the file,
+    // and no request would sync again. The script reads the list itself when it runs, so
+    // the firewall is never older than $state; a change that lands meanwhile is synced by
+    // its own request, next in line.
+    $lock = fopen(PORTAL_DATA . '/internet.lock', 'c');
+    if ($lock === false || !flock($lock, LOCK_EX)) {
+        error_log('portal: cannot lock ' . PORTAL_DATA . '/internet.lock');
         return;
     }
-    exec($cmd . ' 2>&1', $out, $rc);
-    if ($rc === 0) {
-        file_put_contents($file, $state);
-    } else {
-        error_log('portal: lanparty-captive-sync failed: ' . implode(' | ', $out));
+    try {
+        [$mode, $macs] = internet_state();
+        $state = $mode . "\n" . implode("\n", $macs) . "\n";
+        $file = PORTAL_DATA . '/internet.state';
+        if (@file_get_contents($file) === $state) {
+            return;
+        }
+        exec($cmd . ' 2>&1', $out, $rc);
+        if ($rc === 0) {
+            file_put_contents($file, $state);
+        } else {
+            @unlink($file);   // unknown now: the next change syncs for sure
+            error_log('portal: lanparty-captive-sync failed: ' . implode(' | ', $out));
+        }
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
     }
 }
 

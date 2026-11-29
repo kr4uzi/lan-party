@@ -79,9 +79,9 @@ admin helping at a guest's seat, best in a private window, which forgets it by i
   changes hands.
 
 **Only an explicit sign-in hands a device over:** registering, the join code, or name and
-password. A cookie only records a device nobody has yet. Another browser on that device,
+password. Only these record a MAC; a cookie never does. Another browser on that device,
 still holding the previous owner's cookie, keeps working as them, but doesn't take the
-device back.
+device back. A device the admin removed stays captive until someone signs in on it.
 
 **No sign-out otherwise:** a device's own session has none. Everyone always needs to be
 signed in, and the side door covers using someone else's device.
@@ -97,7 +97,7 @@ at the server slot.
 device someone already has (by its MAC, checked under the same lock as the seat).
 Otherwise one machine could register name after name and take every free seat. Someone
 changing their MAC each time still can: the admin clears a seat in its menu, or deletes
-the account with `php lib/admin.php delete <name>`.
+the account with `sudo -u www-data php /srv/portal/lib/admin.php delete <name>`.
 
 **A second device** (a phone) is the same person: no second slot and no second member-list
 entry. It signs in with the name and password, or more easily with the **join code**
@@ -145,6 +145,9 @@ when someone else signs in on it.
   `data/internet.state`.
 - Only if they differ does it run `sudo lanparty-captive-sync`, which reads the same list
   and replaces the firewall's sets.
+- One request at a time does this (`flock` on `data/internet.lock`). Two syncs finishing
+  in the other order would leave the older list in the firewall but the newer one in the
+  file, and nothing would sync again.
 
 ## Files
 
@@ -159,7 +162,7 @@ when someone else signs in on it.
 | `lib/captive.php` | MACs, the registration steps, the rules, join codes, the checks' answers, the WAN mode, the admin's devices |
 | `captive.php` | answers the connectivity checks (see "Captive portal") |
 | `login.php` | the side door: sign in in this browser only |
-| `lib/admin.php` | CLI: `create-admin`, `reset-password` |
+| `lib/admin.php` | CLI: `create-admin`, `create-user`, `passwd`, `list`, `delete`, `internet` |
 | `assets/app.js` | board dragging, `EventSource`, chat. Vanilla, no framework |
 | `assets/app.css` | the 4x4 grid |
 | `plan.php` | serves the uploaded plan, so the data directory needs no URL; public, for the seat picker |

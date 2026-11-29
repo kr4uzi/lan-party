@@ -69,7 +69,7 @@ function current_user(): ?array
     if ((int) $user['side_door'] === 0) {
         // a side door leaves the device to its owner (login.php)
         learn_addr((int) $user['id'], $addr);
-        learn_mac((int) $user['id'], $addr, false);   // never takes it from someone
+        touch_mac((int) $user['id'], $addr);   // never records one: learn_mac()
     }
     return $user;
 }
