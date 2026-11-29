@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -324,7 +325,7 @@ class Channel:
 class Radio:
     phy: str
     ap: bool = False
-    channels: dict = field(default_factory=dict)  # number -> Channel
+    channels: dict = field(default_factory=dict)  # MHz -> Channel (numbers repeat across bands)
     max_channels: int = 1
 
     def ap_channels(self):
@@ -340,7 +341,22 @@ class Bss:
     ssid: str = ""
     freq: float = 0
     signal: float = -100
-    security: str = "open"  # open, psk, sae, eap, wep
+    security: str = "open"  # open, psk, sae, eap, wep: how the network block is written
+    kind: str = "open"      # what to show: open, WPA, WPA2, WPA2/WPA3, WPA3, Enterprise, WEP
+
+    @property
+    def band(self):
+        return "2.4 GHz" if self.freq < 3000 else "5 GHz" if self.freq < 5925 else "6 GHz"
+
+    @property
+    def strength(self):
+        """The signal in percent: -100 dBm and below is 0, -50 and above is 100."""
+        return max(0, min(100, int(2 * (self.signal + 100))))
+
+    @property
+    def bars(self):
+        n = 1 + min(3, self.strength // 25)
+        return "▂▄▆█"[:n] + " " * (4 - n)
 
     @property
     def channel(self):
@@ -368,7 +384,7 @@ def parse_phy(phy, text):
         for group in re.findall(r"\(([^)]*)\)", m[3]):
             if "dBm" not in group:
                 flags |= {f.strip().lower() for f in group.split(",")}
-        radio.channels[int(m[2])] = Channel(int(m[2]), float(m[1]), flags)
+        radio.channels[float(m[1])] = Channel(int(m[2]), float(m[1]), flags)
     combos = [int(n) for n in re.findall(r"#channels\s*<=\s*(\d+)", text)]
     radio.max_channels = max(combos) if combos else 1
     return radio
@@ -389,15 +405,17 @@ def parse_scan(text):
             raw = re.sub(rb"\\x([0-9a-fA-F]{2})", lambda x: bytes([int(x[1], 16)]), s[1].encode())
             b.ssid = raw.decode(errors="replace")
         suites = " ".join(re.findall(r"Authentication suites: (.*)", chunk))
-        if re.search(r"^\s*(RSN|WPA):", chunk, re.M):
+        rsn = re.search(r"^\s*RSN:", chunk, re.M)
+        if rsn or re.search(r"^\s*WPA:", chunk, re.M):
             if "PSK" in suites:
                 b.security = "psk"
+                b.kind = "WPA2/WPA3" if "SAE" in suites else "WPA2" if rsn else "WPA"
             elif "SAE" in suites:
-                b.security = "sae"
+                b.security, b.kind = "sae", "WPA3"
             else:
-                b.security = "eap"
+                b.security, b.kind = "eap", "Enterprise"
         elif re.search(r"^\s*capability:.*\bPrivacy\b", chunk, re.M):
-            b.security = "wep"
+            b.security, b.kind = "wep", "WEP"
         out.append(b)
     return out
 
@@ -471,6 +489,19 @@ class Hardware:
 
     def set_up(self, iface, up=True):
         self.run(["ip", "link", "set", iface, "up" if up else "down"])
+
+
+def countries(path="/usr/share/zoneinfo/iso3166.tab"):
+    """Country code -> name (tzdata's list); empty when it is missing."""
+    out = {}
+    try:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith("#") and "\t" in line:
+                code, name = line.split("\t", 1)
+                out[code.strip()] = name.strip()
+    except OSError:
+        pass
+    return out
 
 
 def tz_country():
@@ -581,9 +612,37 @@ class Whiptail:
         scroll = ["--scrolltext"] if h >= self.rows - 2 else []
         self._run(title, scroll + ["--msgbox", text, str(h), str(w)], ok=(0, 1, 255))
 
-    def wait(self, title, text):
-        h, w, _ = self._size(text, 0, 4)
-        subprocess.run(["whiptail", "--backtitle", BACKTITLE, "--title", title, "--infobox", text, str(h), str(w)])
+    def busy(self, title, text, work, seconds):
+        """work() in the background while a bar fills over about `seconds` (whiptail's infobox
+        would close at once and show the terminal); its result."""
+        result = {}
+
+        def run():
+            try:
+                result["value"] = work()
+            except Exception as e:  # handed to the caller below
+                result["error"] = e
+
+        h, w, _ = self._size(text, 0, 6)
+        bar = subprocess.Popen(["whiptail", "--backtitle", BACKTITLE, "--title", title,
+                                "--gauge", text, str(h), str(w), "0"], stdin=subprocess.PIPE, text=True)
+        worker = threading.Thread(target=run, daemon=True)
+        start = time.time()
+        worker.start()
+        try:
+            while worker.is_alive():
+                bar.stdin.write(f"{min(95, int(100 * (time.time() - start) / seconds))}\n")
+                bar.stdin.flush()
+                worker.join(0.25)
+        except BrokenPipeError:
+            worker.join()
+        finally:
+            with contextlib.suppress(OSError):
+                bar.stdin.close()
+            bar.wait()
+        if "error" in result:
+            raise result["error"]
+        return result.get("value")
 
     def countdown(self, title, text, seconds, check):
         """A box with a Stop button while check() is polled: its first result, None when the
@@ -634,12 +693,20 @@ class Whiptail:
     def menu(self, key, title, text, items, default=BACK, tags=True, cursor=None, buttons=("Select", "Back")):
         """OK runs the highlighted row (as Enter does), the other button is Back."""
         h, w, lh = self._size(text, len(items))
+        back = {}
+        if tags:  # a separator's own name would show: a line in that column too (unique per row)
+            width = max(len(t) for t, _ in items)
+            for i, (t, _) in enumerate([it for it in items if it[0].startswith("sep")]):
+                back["─" * (width - i)] = t
+            shown = {v: k for k, v in back.items()}
+            items = [(shown.get(t, t), l) for t, l in items]
         items = self._fit(items, w, 0) if tags else [(t, l[:w - 10]) for t, l in items]
         cursor = cursor or (default if default != BACK else None)
         args = ([] if tags else ["--notags"]) + (["--default-item", cursor] if cursor else [])
         args += ["--ok-button", buttons[0], "--cancel-button", buttons[1]]
         args += ["--menu", text, str(h), str(w), str(lh)] + [x for it in items for x in it]
-        return self._run(title, args)[1].strip()
+        choice = self._run(title, args)[1].strip()
+        return back.get(choice, choice)
 
     def checklist(self, key, title, text, items):
         h, w, lh = self._size(text, len(items))
@@ -678,8 +745,9 @@ class Plain:
         print(f"\n== {title}\n{text}")
         self._ask("[enter] ")
 
-    def wait(self, title, text):
+    def busy(self, title, text, work, seconds):
         print(f"\n== {title}\n{text}")
+        return work()
 
     def countdown(self, title, text, seconds, check):
         print(f"\n== {title}\n{text} (Ctrl+C stops waiting)")
@@ -773,8 +841,9 @@ class Scripted:
     def info(self, key, title, text):
         print(f"--- {title}\n{text}")
 
-    def wait(self, title, text):
+    def busy(self, title, text, work, seconds):
         print(f"... {title}: {text}")
+        return work()
 
     def countdown(self, title, text, seconds, check):
         print(f"... {title}: {text}")
@@ -904,6 +973,11 @@ class Wizard:
             unset = [v.name for v in self.value_vars() if not self.env.get(v.name) and not v.optional]
             items.append(("values", f"Settings            {'missing: ' + ', '.join(unset) if unset else 'set'}"))
         return items + [separator(), ("review", "Review and write")]
+
+    def wpa_dirty(self):
+        """The uplink's wpa_supplicant file needs writing: its networks or its country changed."""
+        return self.wpa_changed or (self.wpa_path.exists()
+                                    and self.old.get("WIFI_COUNTRY", "") != self.env.get("WIFI_COUNTRY", ""))
 
     def quit_ok(self):
         if not (self.changed_keys() or self.wpa_changed):
@@ -1110,11 +1184,7 @@ class Wizard:
         return True
 
     def blink(self, nic):
-        self.ui.wait("Blink", f"{nic.name} blinks for 10 seconds ... (Ctrl+C stops it)")
-        try:
-            ok = self.hw.blink(nic.name, 10)
-        except KeyboardInterrupt:
-            return
+        ok = self.ui.busy("Blink", f"{nic.name} blinks for 10 seconds ...", lambda: self.hw.blink(nic.name, 10), 10)
         if not ok:
             self.ui.info("card.blink.fail", "Blink",
                          "Did not work: needs root and ethtool (apt install ethtool), and not every "
@@ -1214,11 +1284,33 @@ class Wizard:
                 f"access point: {'yes' if r.ap else 'NO'}  channels at once: {r.max_channels}")
 
     def pick_country(self):
-        suggestion = self.env.get("WIFI_COUNTRY") or tz_country()
-        v = self.ui.input("wifi.country", "Country",
-                          "The wifi regulatory domain (two letters, e.g. CH, DE, US): it decides which "
-                          "channels and power are legal." + (f"\nFrom the time zone: {tz_country()}" if tz_country() else ""),
-                          suggestion).strip().upper()
+        """A list of the countries by name (a letter jumps to them), or a code typed in."""
+        names, tz = countries(), tz_country()
+        current = self.env.get("WIFI_COUNTRY") or tz
+        text = "The wifi regulatory domain: it decides which channels and power are legal."
+        v = ""
+        if names:
+            # the name first: whiptail jumps by the first letter of a row's first column; the
+            # current country and the time zone's on top, one Enter away
+            top = {}  # a row of its own ("Germany (time zone)"): the cursor starts there
+            for code, note in ((self.env.get("WIFI_COUNTRY", ""), "current"), (tz, "time zone")):
+                if code in names and code not in top.values():
+                    top[f"{names[code]} ({note})"] = code
+            items = [(tag, code) for tag, code in top.items()] + ([separator()] if top else []) + [
+                (name, code) for code, name in sorted(names.items(), key=lambda kv: kv[1])]
+            items.append(("Other...", "type a code"))
+            choice = separator()[0]
+            while choice.startswith("sep"):
+                choice = self.ui.menu("wifi.country", "Country", text + " A letter jumps to the "
+                                      "countries starting with it.", items,
+                                      next(iter(top), names.get(current, BACK)))
+            code_of = {name: code for code, name in names.items()} | top
+            v = code_of.get(choice) or (choice.upper() if choice.upper() in names else "")
+            if choice != "Other..." and not v:
+                return
+        if not v:
+            v = self.ui.input("wifi.country.code", "Country", text + " Two letters, e.g. CH, DE, US."
+                              + (f"\nFrom the time zone: {tz}" if tz else ""), current).strip().upper()
         if re.fullmatch(r"[A-Z]{2}", v):
             self.env["WIFI_COUNTRY"] = v
             if self.root:
@@ -1232,8 +1324,8 @@ class Wizard:
             if not self.root:
                 self.scans[nic.name] = None
             else:
-                self.ui.wait("Wifi", f"Scanning with {nic.name} ...")
-                self.scans[nic.name] = self.hw.scan(nic.name)
+                self.scans[nic.name] = self.ui.busy("Wifi", f"Scanning with {nic.name} ...",
+                                                    lambda: self.hw.scan(nic.name), 8)
         return self.scans[nic.name]
 
     def venue_networks(self):
@@ -1284,7 +1376,7 @@ class Wizard:
         if not nets:
             self.ui.info("wifi.scan.none", "Scan", "No networks in reach.")
             return
-        items = [(f"{i}", f"{b.ssid[:28]:<28} ch {b.channel:>3}  {b.signal:.0f} dBm  {b.security}")
+        items = [(f"{i}", f"{b.ssid[:26]:<26} {b.bars} {b.strength:>3}%  {b.band:<7} ch {b.channel:<3}  {b.kind}")
                  for i, b in enumerate(nets)]
         i = self.ui.menu("wifi.scan", "Networks in reach", "Which network?", items, "0", tags=False)
         b = nets[int(i)]
@@ -1381,10 +1473,20 @@ class Wizard:
         """The values no section handles that the chosen docs use."""
         return [v for v in self.ref if v.name not in HANDLED and doc_applies(v.doc, self.env, self.docs_dir)]
 
+    def value_group(self, var):
+        """What a value is for: its doc's feature (requires: feature X), else the doc's name."""
+        path = self.docs_dir / var.doc
+        req = apply.parse_doc(path).requires if var.doc and path.is_file() else ""
+        feature = re.search(r"feature:([\w-]+)", req)
+        return feature[1] if feature else re.sub(r"^\d{3}-|\.md$", "", var.doc) or "-"
+
     def values_screen(self):
         vars_ = self.value_vars()
         if not vars_:
             return
+        groups = {v.name: self.value_group(v) for v in vars_}
+        width = max(len(g) for g in groups.values())
+        last = None
         while True:
             items = []
             for v in vars_:
@@ -1392,20 +1494,22 @@ class Wizard:
                 shown = ("set" if value else "") if secret(v.name) else value
                 if not value:
                     shown = f"(default: {v.example})" if v.optional and v.example else "(empty)"
-                items.append((v.name, f"{v.name:<16} {shown}"))
-            choice = self.ui.menu("values", "Settings", "Values the chosen docs use (000-server.md). "
-                                  "Empty means left out.", items, tags=False)
+                items.append((v.name, f"{groups[v.name]:<{width}}  {v.name:<16} {shown}"))
+            choice = last = self.ui.menu("values", "Settings", "Values the chosen docs use, by the feature (or "
+                                         "doc) they are for (000-server.md). Empty means left out.", items,
+                                         tags=False, cursor=last)
             # Esc/Cancel in a dialog opened from here comes back to this menu
             with contextlib.suppress(Back):
                 v = next(x for x in vars_ if x.name == choice)
+                title = f"{groups[v.name]}: {v.name}"
                 text = f"{v.name} ({v.doc}): {v.help}" + (f"\nExample: {v.example}" if v.example and not secret(v.name) else "")
                 if secret(v.name):
-                    new = self.ui.input(f"values.{v.name}", v.name, text + "\nEmpty: keep the current value.",
+                    new = self.ui.input(f"values.{v.name}", title, text + "\nEmpty: keep the current value.",
                                         password=True)
                     if new:
                         self.env[v.name] = new
                 else:
-                    self.env[v.name] = self.ui.input(f"values.{v.name}", v.name, text, self.env.get(v.name, "")).strip()
+                    self.env[v.name] = self.ui.input(f"values.{v.name}", title, text, self.env.get(v.name, "")).strip()
 
     # ---- summary
     def applying_docs(self, env):
@@ -1433,17 +1537,18 @@ class Wizard:
                            if "=" in ln and secret(ln.split("=")[0]) else ln for ln in text.splitlines())
         docs = self.applying_docs(self.env)
         lines = [f"{self.out_path}:", "", masked, "", "Changes:"] + (self.changes() or ["  none"])
-        if self.wpa_changed:
+        if self.wpa_dirty():
             new = [s for s, _ in self.wpa.networks()]
             old = [s for s, _ in self.wpa_old]
-            lines += ["", f"{self.wpa_path}: networks {', '.join(new) or 'none'}"
+            lines += ["", f"{self.wpa_path}: country {self.env.get('WIFI_COUNTRY') or 'none'}, "
+                      f"networks {', '.join(new) or 'none'}"
                       + (f" (removed: {', '.join(s for s in old if s not in new)})" if set(old) - set(new) else "")]
         lines += ["", "Docs that apply:  " + " ".join(n[:3] for n, ok, _ in docs if ok),
                   "Skipped:          " + (" ".join(n[:3] for n, ok, _ in docs if not ok) or "none")]
         if not self.ui.yesno("write", "Summary", "\n".join(lines), buttons=("Write", "Back")):
             raise Back()
         write_private(self.out_path, text)
-        if self.wpa_changed:
+        if self.wpa_dirty():
             write_private(self.wpa_path, self.wpa.render(self.env.get("WIFI_COUNTRY", "")))
         changed = self.changed_docs(docs)
         if "WAN_MAC" in self.old and "120-firewall.md" in [n for n, ok, _ in docs if ok]:
@@ -1469,7 +1574,7 @@ class Wizard:
             out.add("100-network.md")
         for f in feats:
             out |= {n for n in applying for d in self.feats.get(f, Feature(f)).docs if n.startswith(d)}
-        if self.wpa_changed:
+        if self.wpa_dirty():
             out.add("110-wifi.md")
         if keys:
             out.add("000-server.md")

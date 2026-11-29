@@ -40,6 +40,9 @@ PHY_AP = """Wiphy phy1
 			* 5200.0 MHz [40] (23.0 dBm)
 			* 5260.0 MHz [52] (20.0 dBm) (no IR, radar detection)
 			* 5745.0 MHz [149] (disabled)
+	Band 4:
+		Frequencies:
+			* 5955.0 MHz [1] (no IR)
 	Supported commands:
 		 * new_interface
 	valid interface combinations:
@@ -205,7 +208,7 @@ class Radio(unittest.TestCase):
         self.assertTrue(r.ap)
         self.assertEqual(r.max_channels, 2)
         self.assertEqual(sorted(ch.number for ch in r.ap_channels()), [1, 6, 7, 11, 36, 40])
-        self.assertEqual(r.bands(), ["2.4", "5"])
+        self.assertEqual(r.bands(), ["2.4", "5", "6"])  # 6 GHz channel 1 leaves 2.4 GHz channel 1 alone
         self.assertFalse(c.parse_phy("phy0", PHY_NO_AP).ap)
 
     def test_scan(self):
@@ -215,6 +218,11 @@ class Radio(unittest.TestCase):
         self.assertEqual((nets["77"].ssid, nets["77"].security), ("café guest", "open"))
         self.assertEqual((nets["88"].ssid, nets["88"].security), ("", "sae"))
         self.assertEqual(nets["99"].security, "wep")
+        # what the list shows
+        self.assertEqual([nets[k].kind for k in ("55", "66", "77", "88", "99")],
+                         ["WPA2/WPA3", "Enterprise", "open", "WPA3", "WEP"])
+        self.assertEqual((nets["55"].strength, nets["55"].bars, nets["55"].band), (100, "▂▄▆█", "5 GHz"))
+        self.assertEqual((nets["99"].strength, nets["99"].bars, nets["99"].band), (40, "▂▄  ", "2.4 GHz"))
 
     def test_rank_prefers_quiet_5ghz(self):
         rows = c.rank_channels(c.parse_phy("phy1", PHY_AP), c.parse_scan(SCAN))
@@ -381,6 +389,44 @@ class WizardRun(unittest.TestCase):
             raised = {n for n, up in ups if up}
             self.assertTrue(raised)
             self.assertEqual({n for n, up in ups if not up}, raised)  # and down again
+
+    def test_country_from_the_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            make_sysfs(d)
+            base = dict(self.ANSWERS, network=["card:00:1c:42:00:00:10", "card:aa:bb:cc:00:00:01"],
+                        wifi=["country"], **{"card.wlan0": "uplink", "wifi.check.nets": True})
+            Path(d, "wpa.conf").write_text('country=CH\nctrl_interface=/run/wpa_supplicant\n\n'
+                                           'network={\n\tssid="venue"\n\tkey_mgmt=NONE\n}\n')
+            cases = [({"wifi.country": "Germany"}, "DE"),  # by name, as whiptail returns it
+                     ({"wifi.country": "Other...", "wifi.country.code": "at"}, "AT")]
+            for answers, want in cases:
+                w = self.wizard(d, dict(base, **answers))
+                self.assertEqual(w.run(), 0)
+                self.assertEqual(apply.read_env(Path(d, "env"))["WIFI_COUNTRY"], want)
+                # the uplink's file follows the country, its networks unchanged
+                wpa = Path(d, "wpa.conf").read_text()
+                self.assertIn(f"country={want}\n", wpa)
+                self.assertNotIn("country=CH", wpa)
+                self.assertIn('ssid="venue"', wpa)
+            # without tzdata's list: the code is typed in
+            orig = c.countries
+            c.countries = lambda: {}
+            try:
+                w = self.wizard(d, dict(base, network=["card:aa:bb:cc:00:00:01"], wifi=["country"],
+                                        **{"card.wlan0": "uplink", "wifi.country.code": "fr"}))
+                self.assertEqual(w.run(), 0)
+            finally:
+                c.countries = orig
+            self.assertEqual(apply.read_env(Path(d, "env"))["WIFI_COUNTRY"], "FR")
+
+    def test_settings_name_their_feature(self):
+        with tempfile.TemporaryDirectory() as d:
+            make_sysfs(d)
+            w = self.wizard(d, dict(self.ANSWERS, main=["features", "values"], values=["ROOT_PW"],
+                                    features=["thinclient"], **{"values.ROOT_PW": "pw"}))
+            self.assertEqual(w.run(), 0)
+            groups = {v.name: w.value_group(v) for v in w.value_vars()}
+            self.assertEqual((groups["ROOT_PW"], groups["PUBLIC_NAME"]), ("thinclient", "tls"))
 
     def test_no_lan_port_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
