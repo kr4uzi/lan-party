@@ -57,6 +57,10 @@ if ($do === 'register') {
     if (!$post) {
         fail('POST required', 405);
     }
+    // One person per device: this browser's, and the MAC's (register(), under the lock)
+    if ($user) {
+        fail("you are registered already, as {$user['name']}", 409);
+    }
     if (empty($body['agree'])) {
         fail('accept the rules first');
     }

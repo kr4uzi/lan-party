@@ -1,8 +1,8 @@
 <?php
 // The side door: sign in as someone in this browser only, e.g. the admin helping at a
 // guest's seat (best in a private window, which forgets it by itself). The device stays
-// its owner's: its MAC and address are not taken, and signing out here brings the owner
-// back (README.md, "How people are identified").
+// its owner's: its MAC and address are not taken, and signing out here puts back the
+// cookie the browser had before (README.md, "The side door").
 
 require_once __DIR__ . '/lib/db.php';
 require_once __DIR__ . '/lib/auth.php';
@@ -10,6 +10,7 @@ require_once __DIR__ . '/lib/auth.php';
 $csrf = csrf_token();
 $user = current_user();
 $side = $user && (int) $user['side_door'] === 1;
+$owner = $user ?: device_owner();   // whose device this is, to say so
 
 function h(?string $s): string
 {
@@ -32,7 +33,7 @@ function h(?string $s): string
 <form class="card" onsubmit="return signOut(event)">
     <p>Signed in as <b><?= h($user['name']) ?></b> in this browser.</p>
     <button>Sign out</button>
-    <p class="hint">This device then belongs to its owner again. <a href="./">Back to the portal</a></p>
+    <p class="hint">This browser is then whoever it was before. <a href="./">Back to the portal</a></p>
 </form>
 
 <?php else: ?>
@@ -40,9 +41,10 @@ function h(?string $s): string
 <form class="card" onsubmit="return signIn(event)">
     <h2>Sign in as someone else</h2>
     <p class="hint">
-        <?= $user ? 'This device is <b>' . h($user['name']) . '</b>\'s. ' : '' ?>
-        Signing in here is for this browser only, until you sign out here. Admins helping
-        at someone's seat: use a private window, which signs out by itself.
+        <?= $owner ? 'This device is <b>' . h($owner['name']) . '</b>\'s. ' : '' ?>
+        Signing in here is for this browser only, until you sign out here, which brings
+        back whoever this browser was signed in as. Admins helping at someone's seat: use a
+        private window, which signs out by itself.
     </p>
     <input name="name" placeholder="name" autocomplete="username" required autofocus>
     <input name="pass" type="password" placeholder="password" autocomplete="current-password" required>

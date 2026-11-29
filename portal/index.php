@@ -7,6 +7,7 @@ $csrf = csrf_token();          // mints the cookie before anything can POST
 $user = current_user();
 $admin = is_admin($user);
 $todo = $user ? missing_steps($user) : [];   // seat, rules: registering is not finished
+$owner = $user ? null : device_owner();      // a device someone has: "welcome back", no new account
 
 function h(?string $s): string
 {
@@ -71,6 +72,34 @@ function rules_box(): void
     <button>Continue</button>
     <p class="err"></p>
     <p class="hint"><a href="login.php">not you? sign in as someone else</a></p>
+</form>
+
+<?php elseif ($owner): ?>
+
+<form class="card" id="login" onsubmit="return send(event, 'login')">
+    <h2>Welcome back, <?= h($owner['name']) ?></h2>
+    <p class="hint">This browser doesn't know you yet: your password, once.</p>
+    <input name="name" type="hidden" value="<?= h($owner['name']) ?>" autocomplete="username">
+    <input name="pass" type="password" placeholder="password" autocomplete="current-password" required autofocus>
+    <button>Sign in</button>
+    <p class="err"></p>
+</form>
+
+<form class="card" id="join" onsubmit="return send(event, 'join')">
+    <h2>Or with the code</h2>
+    <p class="hint">The one the portal shows on your other device, under the member list.</p>
+    <input name="code" placeholder="XXXX-XXXX" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="12" required>
+    <button>Join</button>
+    <p class="err"></p>
+</form>
+
+<form class="card" onsubmit="return send(event, 'login')">
+    <h2>Not <?= h($owner['name']) ?>?</h2>
+    <p class="hint">Sign in as yourself, and this device is yours. New here? Register on your own device.</p>
+    <input name="name" placeholder="name" autocomplete="username" required>
+    <input name="pass" type="password" placeholder="password" autocomplete="current-password" required>
+    <button>Sign in</button>
+    <p class="err"></p>
 </form>
 
 <?php else: ?>

@@ -3,6 +3,7 @@
 //   php lib/admin.php create-admin <name>
 //   php lib/admin.php passwd <name>
 //   php lib/admin.php list
+//   php lib/admin.php delete <name>   a user, with their devices; frees their seat
 //   php lib/admin.php internet   the WAN mode, then the MACs that reach the internet
 //                                (what lanparty-captive-sync puts into the firewall)
 
@@ -57,6 +58,19 @@ switch ($cmd) {
         q('UPDATE users SET pass_hash = ? WHERE name = ?',
           [password_hash($pass, PASSWORD_DEFAULT), $name]);
         echo "password set for $name\n";
+        break;
+
+    case 'delete':   // e.g. accounts someone registered only to take seats
+        if ($name === '') {
+            fwrite(STDERR, "usage: php lib/admin.php delete <name>\n");
+            exit(1);
+        }
+        $n = q('DELETE FROM users WHERE name = ? AND is_admin = 0', [$name])->rowCount();
+        if ($n) {
+            bump_revision();             // their seat is free on every open board
+            internet_sync_if_changed();  // and their devices are off the internet
+        }
+        echo $n ? "deleted $name\n" : "no such user (admins are not deleted)\n";
         break;
 
     case 'list':

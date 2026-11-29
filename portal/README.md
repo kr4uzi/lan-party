@@ -51,14 +51,19 @@ on the welcome page. The portal recognises it:
 
 1. **By a cookie:** the device's own, or a side door's (below). Survives address changes,
    reboots, and the browser switching between IPv4 and IPv6.
-2. **Otherwise by the device's MAC** (from the kernel's neighbour table, in `macs`), with a
-   new cookie. This covers the captive sign-in window, which has a cookie jar of its own,
-   another browser on the same machine, and a lost cookie. It never signs anyone in as the
-   admin: the admin gets a cookie only.
-3. **Otherwise** → register, join with a code, or sign in (below). The device is then that
-   person's: its cookie, its MAC and its address are recorded.
-4. **The admin** is always shown at the `server` slot, wherever they actually connected
+2. **Otherwise** → register, join with a code, or sign in (below). The device is then that
+   person's: its cookie, its MAC (from the kernel's neighbour table, in `macs`) and its
+   address are recorded.
+3. **The admin** is always shown at the `server` slot, wherever they actually connected
    from.
+
+**The MAC is not a sign-in.** Anyone on the LAN can see a MAC and copy it, so it only
+says whether the device is through (the captive check, the internet: below) and fills in
+the name on the welcome page: "Welcome back, alice", with the password once. That page
+is what a browser without the cookie sees on a known device: Safari after the captive
+window (which has a cookie jar of its own), another browser, a lost cookie. The join code
+works there too. Someone copying a MAC gets the device's internet, not the person's
+account.
 
 **Not by address:** an address the admin used, or one DHCP later hands to the next
 device, would sign that device in as someone else. The addresses still collect in
@@ -68,7 +73,8 @@ claims a free one that the admin gave their address.
 **The side door, `login.php`:** sign in as someone in this browser only. It is for the
 admin helping at a guest's seat, best in a private window, which forgets it by itself.
 - The device stays its owner's: its MAC and address are not taken.
-- Signing out there drops only that cookie, so rule 2 brings the owner straight back.
+- The browser's own cookie is set aside (`portal_owner`), and signing out there puts it
+  back: the browser is its owner's again. In a private window there is none to put back.
 - Its "This is my device" box makes it a normal sign-in instead, for a device that
   changes hands.
 
@@ -77,8 +83,8 @@ password. A cookie only records a device nobody has yet. Another browser on that
 still holding the previous owner's cookie, keeps working as them, but doesn't take the
 device back.
 
-**No sign-out otherwise:** a device's own session has none, because the device would be
-its owner's again at once anyway.
+**No sign-out otherwise:** a device's own session has none. Everyone always needs to be
+signed in, and the side door covers using someone else's device.
 
 **Registering** is done by the guests themselves: a name, a password, a free seat picked on
 the room plan (or from the list beside it), and the rules accepted. Until a person has a
@@ -86,6 +92,12 @@ seat and has accepted the rules, the portal shows only that step and nothing els
 also applies to an account the admin made, or one from before registering existed. If
 there are no seats, nobody needs one. The admin is exempt: they wrote the rules and sit
 at the server slot.
+
+**One person per device:** a browser that is signed in cannot register, and neither can a
+device someone already has (by its MAC, checked under the same lock as the seat).
+Otherwise one machine could register name after name and take every free seat. Someone
+changing their MAC each time still can: the admin clears a seat in its menu, or deletes
+the account with `php lib/admin.php delete <name>`.
 
 **A second device** (a phone) is the same person: no second slot and no second member-list
 entry. It signs in with the name and password, or more easily with the **join code**
@@ -210,8 +222,8 @@ PHP_CLI_SERVER_WORKERS=8 php -S 127.0.0.1:8080
 test and a missing path is answered with `index.php` rather than a 404. Both are fine on
 a local scratch database; neither happens under Apache.
 
-Everything arrives from `127.0.0.1`, which has no MAC, so rule 2 and the captive check
-never match. To test them, put a fake `ip` first in the `PATH` of `php -S`: a script that
+Everything arrives from `127.0.0.1`, which has no MAC, so the captive check, the
+welcome back and the one-person-per-device rule never match. To test them, put a fake `ip` first in the `PATH` of `php -S`: a script that
 prints `<addr> dev lan lladdr <mac> REACHABLE`, where the MAC is read from a file you
 change to switch between "devices".
 
@@ -233,7 +245,7 @@ Then open two browsers. Things worth checking by hand:
 - a message appears in the other window within ~250 ms
 - the page stays responsive *while* the stream is open (trap 1)
 - pulling the network reconnects by itself, with no gap in the chat (trap 4)
-- clearing the cookie on a known device still identifies you (rule 2)
+- clearing the cookie on a known device shows "Welcome back" with your name (the MAC)
 - keeping the cookie while the address changes still identifies you (rule 1, the SLAAC
   case — simulate by restarting the dev server on a different interface)
 - a non-admin cannot move a slot *server-side*, not merely in the UI

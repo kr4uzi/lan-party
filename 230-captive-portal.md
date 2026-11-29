@@ -219,6 +219,11 @@ sudo -u www-data sudo -n -l /usr/local/sbin/lanparty-captive-sync >/dev/null ||
 - **The admin helping at a guest's seat** signs in at `http://lanparty/login.php` in a
   private window. That leaves the device to its owner (`portal/README.md`, "The side
   door").
+- **Safari after the sign-in window** (or any other browser on the device) says "Welcome
+  back" with the person's name and asks for the password once: the window's cookies are
+  its own, and the MAC alone signs nobody in.
 - **Phones use a random MAC per wifi network.** The MAC stays the same for that network,
   unless the phone is set to rotate it (iOS "Rotating", Android "per connection"). Such a
   phone needs to join again after each change.
+- **A copied MAC** gets that device's way through: the captive check and the internet.
+  Every MAC-based portal has that. It doesn't get the person's account.
