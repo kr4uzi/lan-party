@@ -1,8 +1,9 @@
 <?php
 // Answers the operating systems' connectivity checks (captive.apple.com and the like,
 // which dnsmasq points at this server: 230-captive-portal.md). A device someone has
-// finished registering on gets the answer that means "open network"; any other device is
-// sent to the portal, which makes it show its sign-in window there.
+// finished registering on, or every device in WAN mode "all", gets the answer that means
+// "open network"; any other device is sent to the portal, which makes it show its sign-in
+// window there.
 
 require_once __DIR__ . '/lib/db.php';
 require_once __DIR__ . '/lib/auth.php';

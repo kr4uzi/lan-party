@@ -117,8 +117,9 @@ With `230-captive-portal.md`, dnsmasq points the operating systems' connectivity
 (`captive.apple.com`, `connectivitycheck.gstatic.com`, `www.msftconnecttest.com`, ...)
 at the server, over IPv4 only, and Apache hands them to `captive.php`:
 
-- **The device's MAC belongs to someone who has finished registering:** the check gets the
-  answer it expects ("Success", a 204, ...), and the device considers the network open.
+- **The device's MAC belongs to someone who has finished registering,** or the admin let
+  it through, or the WAN mode is `all`: the check gets the answer it expects ("Success",
+  a 204, ...), and the device considers the network open.
 - **Anything else:** a redirect to `http://lanparty/`, so the device shows the portal in
   its sign-in window. Registering there, or joining with the code, records the MAC. The
   device checks again and closes the window.
@@ -131,7 +132,8 @@ at the server, over IPv4 only, and Apache hands them to `captive.php`:
 
 **The internet** (`230-captive-portal.md`) follows the same list. The admin panel's
 "Internet for" picks the WAN mode:
-- `all`: everyone.
+- `all`: everyone. No sign-in window either: the captive check answers "open" for every
+  device, as its internet works anyway. Guests register when they open the portal.
 - `register`, the default: devices whose person has finished registering, plus the ones
   the admin let through.
 - `explicit`: only the ones the admin let through.

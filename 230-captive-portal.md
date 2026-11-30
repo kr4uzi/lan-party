@@ -13,7 +13,8 @@ Uses from `/etc/lanparty/env`: `FEATURES` (`captive`).
 
 The internet can be closed to unregistered devices as well ("Internet" below). The admin
 chooses who gets it in the portal's admin panel, and can let through devices without a
-browser (a console, a NAS) by hand.
+browser (a console, a NAS) by hand. In WAN mode `all` (internet for everyone) there is no
+sign-in window: the portal is then only what guests open themselves.
 
 ## DNS: the connectivity checks come to us
 
@@ -96,7 +97,8 @@ systemctl reload apache2
 ```
 
 ```sh verify
-# a device nobody registered on (here: the server itself) is sent to the portal
+# a device nobody registered on (here: the server itself) is sent to the portal, except in WAN mode all
+[ "$(runuser -u www-data -- php /srv/portal/lib/admin.php internet | sed -n 1p)" != all ] || exit 0
 loc=$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 5 -H 'Host: captive.apple.com' http://127.0.0.1/hotspot-detect.html)
 [ "$loc" = http://lanparty/ ] || { echo "captive.apple.com is not redirected to the portal (got '$loc')"; exit 1; }
 ```
@@ -107,7 +109,7 @@ The admin panel's "Internet for" decides who reaches the internet through the se
 
 | mode | the internet for |
 |---|---|
-| `all` | everyone, registered or not |
+| `all` | everyone, registered or not; no sign-in window |
 | `register` (the default) | devices someone registered on, and those the admin lets through |
 | `explicit` | only devices the admin lets through |
 
@@ -263,7 +265,8 @@ done
 
 ## What to expect
 
-- **iPhone, iPad, Mac, Android:** the sign-in window opens by itself on joining. It
+- **iPhone, iPad, Mac, Android:** the sign-in window opens by itself on joining (not in
+  WAN mode `all`). It
   closes after registering, or after joining with the code.
 - **Windows:** a notification "Sign in to network" opens the portal in the browser.
 - **Firefox:** a bar "You must log in to this network" (its own check, left switched on).
@@ -280,7 +283,9 @@ done
   only new ones: the rule looks at every packet. Devices that stay through notice nothing.
 - **Closing the internet** (from `all` to `explicit`, say): first tick "let through" for
   the devices that keep it, and save each, then change the mode. They stay online
-  throughout. The other way round, they are offline until their tick is saved.
+  throughout. The other way round, they are offline until their tick is saved. A device
+  that joined in mode `all` saw no sign-in window and doesn't check again by itself: it
+  shows the portal when it next joins the network.
 - **The admin helping at a guest's seat** signs in at `http://lanparty/login.php` in a
   private window. That leaves the device to its owner (`portal/README.md`, "The side
   door").

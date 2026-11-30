@@ -90,10 +90,14 @@ function missing_steps(array $user): array
 
 /**
  * The captive check: has someone who has finished registering signed in on this device,
- * or has the admin let it through?
+ * or has the admin let it through? In WAN mode "all" every device is: its internet works
+ * anyway, and a sign-in window would only claim otherwise (iOS may then use mobile data).
  */
 function device_through(string $addr): bool
 {
+    if (wan_mode() === 'all') {
+        return true;
+    }
     $mac = mac_of($addr);
     $row = $mac === null ? null
         : one('SELECT u.*, m.unlocked FROM macs m JOIN users u ON u.id = m.user_id WHERE m.mac = ?', [$mac]);
