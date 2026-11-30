@@ -140,21 +140,26 @@ at the server, over IPv4 only, and Apache hands them to `captive.php`:
 the admin gives a device to a person and lets it through: a console to its owner, a NAS to
 themselves. Such a device then passes the captive check as well. It goes back to locked
 when someone else signs in on it. Its "internet" column is what the firewall has right
-now (`sudo lanparty-captive-sync list`), with "should be …" where the portal wants
-otherwise.
+now (`sudo lanparty-captive-ctl list`), with "should be …" where the portal wants
+otherwise. To close the internet without cutting anyone off: tick the devices that keep
+it first, then change the mode.
 
 **The firewall's set is updated just in time, with no timer:**
 - `internet_sync_if_changed()` runs before each API answer, and at the end of every
   request that wrote to the database.
 - It computes the list (`lib/admin.php internet`) and compares it with
   `data/internet.state`.
-- Only if they differ does it run `sudo lanparty-captive-sync`. That reads the same list,
-  compares it with the firewall's, and adds or deletes the MACs that differ, one at a
-  time, in one transaction. It also keeps the whole list in a file that the firewall
-  includes, so a reload of the firewall loads it along with the rules.
-- One request at a time does this (`flock` on `data/internet.lock`). Two syncs finishing
-  in the other order would leave the older list in the firewall but the newer one in the
-  file, and nothing would sync again.
+- Only if they differ does it ask the firewall (`sudo lanparty-captive-ctl list`) and
+  change what differs, one call each: `add <MAC>` for the new devices, then `open` or
+  `close` for the mode, then `remove <MAC>` for the ones that go. In that order a device
+  that stays through is never cut off. The list is kept in mode `all` too, so closing
+  finds it in place.
+- The script writes the firewall's whole state to a file that the firewall includes, so a
+  reload of the firewall loads it along with the rules.
+- One request at a time does this (`flock` on `data/internet.lock`). Two interleaving
+  could leave the older list in the firewall, and nothing would change it again.
+- `lib/admin.php firewall` does the same whatever `data/internet.state` says: for the
+  first start, or a firewall changed by hand.
 
 ## Files
 
@@ -169,7 +174,7 @@ otherwise.
 | `lib/captive.php` | MACs, the registration steps, the rules, join codes, the checks' answers, the WAN mode, the admin's devices |
 | `captive.php` | answers the connectivity checks (see "Captive portal") |
 | `login.php` | the side door: sign in in this browser only |
-| `lib/admin.php` | CLI: `create-admin`, `create-user`, `passwd`, `list`, `delete`, `internet` |
+| `lib/admin.php` | CLI: `create-admin`, `create-user`, `passwd`, `list`, `delete`, `internet`, `firewall` |
 | `assets/app.js` | board dragging, `EventSource`, chat. Vanilla, no framework |
 | `assets/app.css` | the 4x4 grid |
 | `plan.php` | serves the uploaded plan, so the data directory needs no URL; public, for the seat picker |

@@ -100,8 +100,8 @@ function device_through(string $addr): bool
     return $row !== null && ((int) $row['unlocked'] === 1 || missing_steps($row) === []);
 }
 
-// --- the internet (phase 2): which devices may reach it, kept in the firewall by
-// lanparty-captive-sync (230-captive-portal.md)
+// --- the internet (phase 2): which devices may reach it, kept in the firewall with
+// lanparty-captive-ctl (230-captive-portal.md)
 
 const WAN_MODES = [
     'all'      => 'everyone, registered or not',
@@ -125,31 +125,33 @@ function wan_set(string $mode): bool
     return true;
 }
 
-/** What the firewall needs: the mode, and the MACs that reach the internet, sorted. */
+/**
+ * What the firewall needs: the mode, and the MACs that are through, sorted. The list is kept
+ * in mode "all" too (the firewall is simply open then), so that closing again finds the
+ * same devices already in it: registered ones and the ones the admin lets through.
+ */
 function internet_state(): array
 {
     $mode = wan_mode();
     $macs = [];
-    if ($mode !== 'all') {
-        foreach (all('SELECT u.*, m.mac, m.unlocked FROM macs m JOIN users u ON u.id = m.user_id') as $r) {
-            if ((int) $r['unlocked'] === 1 || ($mode === 'register' && missing_steps($r) === [])) {
-                $macs[] = $r['mac'];
-            }
+    foreach (all('SELECT u.*, m.mac, m.unlocked FROM macs m JOIN users u ON u.id = m.user_id') as $r) {
+        if ((int) $r['unlocked'] === 1 || ($mode !== 'explicit' && missing_steps($r) === [])) {
+            $macs[] = $r['mac'];
         }
-        sort($macs);
     }
+    sort($macs);
     return [$mode, $macs];
 }
 
-/** lanparty-captive-sync (230-captive-portal.md), or '' where the doc is not applied. */
-function internet_sync_cmd(): string
+/** lanparty-captive-ctl (230-captive-portal.md), or '' where the doc is not applied. */
+function internet_ctl(): string
 {
-    return getenv('PORTAL_INTERNET_SYNC') ?: (is_executable('/usr/local/sbin/lanparty-captive-sync')
-        ? 'sudo -n /usr/local/sbin/lanparty-captive-sync' : '');
+    return getenv('PORTAL_INTERNET_CTL') ?: (is_executable('/usr/local/sbin/lanparty-captive-ctl')
+        ? 'sudo -n /usr/local/sbin/lanparty-captive-ctl' : '');
 }
 
 /**
- * What the firewall has right now: [gated, MACs], or null without a firewall to ask. For
+ * What the firewall has right now: [closed, MACs], or null without a firewall to ask. For
  * the Devices dialog, which shows the firewall's truth, not what the portal expects.
  */
 function internet_firewall(bool $again = false): ?array
@@ -159,56 +161,91 @@ function internet_firewall(bool $again = false): ?array
         return $fw;
     }
     $fw = null;
-    $cmd = internet_sync_cmd();
-    if ($cmd !== '') {
-        exec($cmd . ' list 2>/dev/null', $out, $rc);
+    $ctl = internet_ctl();
+    if ($ctl !== '') {
+        exec($ctl . ' list 2>/dev/null', $out, $rc);
         if ($rc === 0 && $out) {
-            $gated = array_shift($out) === 'gated';
-            $fw = [$gated, array_values(preg_grep('/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/', $out))];
+            $closed = array_shift($out) !== 'open';
+            $fw = [$closed, array_values(preg_grep('/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/', $out))];
         }
     }
     return $fw;
 }
 
 /**
- * Runs once at the end of every request that wrote to the database. If that changed who
- * reaches the internet, the firewall is updated right away, in time for the device's next
- * connectivity check. data/internet.state is what was synced last. A reload of the
- * firewall needs nothing from here: it loads the list the sync last wrote to a file.
+ * Brings the firewall to the portal's list, one change at a time, in an order that never
+ * cuts off a device that stays through: the new MACs first, then the gate, then the MACs
+ * that go. (Closing with the list already in place; opening before anyone is removed.)
  */
-function internet_sync_if_changed(): void
+function internet_apply(): bool
 {
-    if ((int) one('SELECT total_changes() AS n')['n'] === 0) {
-        return;
+    $ctl = internet_ctl();
+    $fw = internet_firewall(true);
+    if ($fw === null) {
+        error_log('portal: lanparty-captive-ctl list failed');
+        return false;
     }
-    $cmd = internet_sync_cmd();
-    if ($cmd === '') {
-        return;   // 230-captive-portal.md is not applied: no firewall to keep in step
+    [$closed, $have] = $fw;
+    [$mode, $want] = internet_state();
+    $steps = [];
+    foreach (array_diff($want, $have) as $mac) {
+        $steps[] = 'add ' . escapeshellarg($mac);
     }
-    // One at a time, from reading the state to writing it down: two syncs finishing in the
-    // other order would leave the older list in the firewall and the newer one in the file,
-    // and no request would sync again. The script reads the list itself when it runs, so
-    // the firewall is never older than $state; a change that lands meanwhile is synced by
-    // its own request, next in line.
+    if ($mode === 'all' && $closed) {
+        $steps[] = 'open';
+    } elseif ($mode !== 'all' && !$closed) {
+        $steps[] = 'close';
+    }
+    foreach (array_diff($have, $want) as $mac) {
+        $steps[] = 'remove ' . escapeshellarg($mac);
+    }
+    foreach ($steps as $step) {
+        exec($ctl . ' ' . $step . ' 2>&1', $out, $rc);
+        if ($rc !== 0) {
+            error_log("portal: lanparty-captive-ctl $step failed: " . implode(' | ', $out));
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Runs once at the end of every request that wrote to the database. If that changed who
+ * reaches the internet, the firewall is changed right away, in time for the device's next
+ * connectivity check. data/internet.state is the list applied last. A reload of the
+ * firewall needs nothing from here: it loads the state from the script's file.
+ * $force (admin.php firewall): compare with the firewall even when nothing changed here.
+ */
+function internet_sync_if_changed(bool $force = false): bool
+{
+    if (!$force && (int) one('SELECT total_changes() AS n')['n'] === 0) {
+        return true;
+    }
+    if (internet_ctl() === '') {
+        return !$force;   // 230-captive-portal.md is not applied: no firewall to keep in step
+    }
+    // One at a time, from reading the list to writing it down: two requests interleaving
+    // their changes could leave the older list in the firewall, and no request would
+    // change it again. Each one reads the list under the lock, so a change that lands
+    // meanwhile is applied by its own request, next in line.
     $lock = fopen(PORTAL_DATA . '/internet.lock', 'c');
     if ($lock === false || !flock($lock, LOCK_EX)) {
         error_log('portal: cannot lock ' . PORTAL_DATA . '/internet.lock');
-        return;
+        return false;
     }
     try {
         [$mode, $macs] = internet_state();
         $state = $mode . "\n" . implode("\n", $macs) . "\n";
         $file = PORTAL_DATA . '/internet.state';
-        if (@file_get_contents($file) === $state) {
-            return;
+        if (!$force && @file_get_contents($file) === $state) {
+            return true;
         }
-        exec($cmd . ' 2>&1', $out, $rc);
-        if ($rc === 0) {
+        if (internet_apply()) {
             file_put_contents($file, $state);
-        } else {
-            @unlink($file);   // unknown now: the next change syncs for sure
-            error_log('portal: lanparty-captive-sync failed: ' . implode(' | ', $out));
+            return true;
         }
+        @unlink($file);   // unknown now: the next change compares with the firewall for sure
+        return false;
     } finally {
         flock($lock, LOCK_UN);
         fclose($lock);
@@ -246,7 +283,7 @@ function devices_list(): array
     foreach ($list as &$d) {
         $d += ['user_id' => 0, 'user' => '', 'label' => '', 'unlocked' => false, 'registered' => false];
         $d['want'] = $mode === 'all' || in_array($d['mac'], $online, true);
-        $d['internet'] = $fw === null ? $d['want'] : (!$fw[0] || in_array($d['mac'], $fw[1], true));
+        $d['internet'] = $fw === null ? $d['want'] : (!$fw[0] || in_array($d['mac'], $fw[1], true));   // [closed, MACs]
     }
     unset($d);
     usort($list, fn ($a, $b) => [$a['user'] === '', $a['host'], $a['mac']] <=> [$b['user'] === '', $b['host'], $b['mac']]);

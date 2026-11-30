@@ -240,8 +240,11 @@ for (const form of document.forms) {
     <p class="hint">Everything on the LAN now (dnsmasq's leases), and every device someone
        has. Give a device without a browser (a console, a NAS) to its owner, or to
        yourself, and let it through. "internet" is what the firewall has right now.</p>
+    <p class="hint">Closing the internet (a stricter "Internet for"): tick and save the
+       devices that keep it first, then change the mode. They stay online throughout.</p>
     <p class="hint err" id="devnofw" hidden>No firewall to ask (230-captive-portal.md not
-       applied, or the sync not allowed): "internet" is only what the portal wants.</p>
+       applied, or lanparty-captive-ctl not allowed): "internet" is only what the portal
+       wants.</p>
     <table><thead><tr><th>device</th><th>person</th><th>name</th><th>let through</th><th>internet</th><th></th></tr></thead>
     <tbody id="devlist"></tbody></table>
     <form method="dialog"><button>Close</button></form>
