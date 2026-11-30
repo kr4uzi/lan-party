@@ -160,6 +160,7 @@ async function loadDevices() {
     const tb = $('devlist');
     tb.textContent = '';
     if (!j.ok) return;
+    $('devnofw').hidden = j.firewall;
     for (const d of j.devices) {
         const tr = document.createElement('tr');
         const cell = (node) => { const td = document.createElement('td'); td.append(node); tr.append(td); return td; };
@@ -188,7 +189,12 @@ async function loadDevices() {
         unlock.checked = d.unlocked;
         cell(unlock);
 
-        cell(document.createTextNode(d.internet ? 'yes' : 'no'));
+        // the firewall's answer; when the portal wants otherwise, say so
+        const net = cell(document.createTextNode(d.internet ? 'yes' : 'no'));
+        if (d.internet !== d.want) {
+            net.append(Object.assign(document.createElement('div'),
+                { className: 'hint', textContent: 'should be ' + (d.want ? 'yes' : 'no') }));
+        }
 
         const save = document.createElement('button');
         save.textContent = 'Save';

@@ -126,11 +126,11 @@ device that is through. The two sets are the portal's:
 - `gated`: the LAN interface, or nothing in mode `all`.
 - `through`: the MACs that are through.
 
-Their contents are a file of their own, `/var/lib/lanparty-captive/sets.nft`, which the
-sync writes and the table includes. Every start or reload of the firewall therefore loads
-the current list in the same transaction as the rules: no moment with the sets empty,
-which would drop every device's packets until something filled them again. Until the
-first sync there is no such file, and the LAN is gated with nobody through.
+While the firewall runs, the sync adds and deletes single MACs in them. For a start or
+reload, the whole list is in a file of its own, `/var/lib/lanparty-captive/sets.nft`,
+which the sync keeps up to date and the table includes. A start or reload therefore loads
+the current list in the same transaction as the rules, with no moment of empty sets. Until
+the first sync there is no such file, and the LAN is gated with nobody through.
 
 `/etc/nftables.d/lanparty-captive.nft`
 ```nft file=/etc/nftables.d/lanparty-captive.nft
@@ -148,38 +148,69 @@ include "/var/lib/lanparty-captive/*.nft"
 ```
 
 The sync takes no arguments, so nothing from the web reaches it. It asks the portal (as
-`www-data`, the database's owner) and writes the commands that replace both sets. It
-applies them as one transaction, and only once the firewall took them does it put the file
-in place for the next start or reload.
+`www-data`, the database's owner) which devices should be through, and the firewall which
+ones are. Then it adds the missing ones and deletes the ones that are no longer through,
+one MAC at a time, in a single transaction. It prints what it changed. It also writes the
+whole list to the file, one `add element` per MAC, for the next start or reload.
+`lanparty-captive-sync list` prints what the firewall has, for the portal's
+"Devices…" dialog.
 `/usr/local/sbin/lanparty-captive-sync`
 ```sh file=/usr/local/sbin/lanparty-captive-sync mode=0755
 #!/bin/sh
-# The firewall's view of the captive portal (230-captive-portal.md). Run by the portal
-# (sudo) when who reaches the internet changes.
+# The firewall's view of the captive portal (230-captive-portal.md).
+#   lanparty-captive-sync        add and delete MACs until the firewall has the portal's list
+#   lanparty-captive-sync list   what the firewall has: "gated" or "open", then the MACs
+# Run by the portal (sudo) when who reaches the internet changes. A full reload, rules and
+# list from the file, is `systemctl reload nftables`.
 set -eu
+export LC_ALL=C   # one sort order for comm
 dir=/var/lib/lanparty-captive
+mac='([0-9a-f]{2}:){5}[0-9a-f]{2}'
+have_macs() { nft list set inet captive through | grep -oE "$mac" | sort -u; }
+have_gate() { if nft list set inet captive gated | grep -q '"partylan"'; then echo gated; else echo open; fi; }
+
+case "${1:-}" in
+	list) have_gate; have_macs; exit 0 ;;
+	"") ;;
+	*) echo "usage: lanparty-captive-sync [list]" >&2; exit 2 ;;
+esac
+
 state=$(runuser -u www-data -- php /srv/portal/lib/admin.php internet)
 mode=$(printf '%s\n' "$state" | sed -n 1p)
-macs=$(printf '%s\n' "$state" | sed 1d | grep -E '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$' | paste -sd, -) || true
 mkdir -p "$dir"
-tmp=$(mktemp "$dir/.sets.XXXXXX")
-trap 'rm -f "$tmp"' EXIT
+work=$(mktemp -d)
+file=$(mktemp "$dir/.sets.XXXXXX")
+trap 'rm -rf "$work" "$file"' EXIT
+printf '%s\n' "$state" | sed 1d | grep -xE "$mac" | sort -u > "$work/want" || true
+have_macs > "$work/have"
+gate=$(have_gate)
+
+{
+	[ "$mode" != all ] || [ "$gate" = open ] || echo 'delete element inet captive gated { "partylan" }'
+	[ "$mode" = all ] || [ "$gate" = gated ] || echo 'add element inet captive gated { "partylan" }'
+	comm -13 "$work/have" "$work/want" | sed 's/.*/add element inet captive through { & }/'
+	comm -23 "$work/have" "$work/want" | sed 's/.*/delete element inet captive through { & }/'
+} > "$work/changes"
+if [ -s "$work/changes" ]; then
+	nft -f "$work/changes"          # all of them or none
+	cat "$work/changes"
+fi
+
+# the whole list, for the next start or reload: lanparty-captive.nft includes it
 {
 	echo "# written by lanparty-captive-sync: WAN mode $mode"
-	echo "flush set inet captive gated"
-	echo "flush set inet captive through"
-	[ "$mode" = all ] || echo 'add element inet captive gated { "partylan" }'
-	[ -z "$macs" ] || echo "add element inet captive through { $macs }"
-} > "$tmp"
-nft -f "$tmp"                         # one transaction: never empty in between
-chmod 0644 "$tmp"
-mv "$tmp" "$dir/sets.nft"             # what the next start or reload loads
+	[ "$mode" != all ] || echo 'delete element inet captive gated { "partylan" }'
+	sed 's/.*/add element inet captive through { & }/' "$work/want"
+} > "$file"
+chmod 0644 "$file"
+mv "$file" "$dir/sets.nft"
 ```
 
-The portal may run exactly that, with no arguments (`""`), and nothing else:
+The portal may run exactly that, with no arguments (`""`) or with `list`, and nothing
+else:
 `/etc/sudoers.d/lanparty-captive`
 ```text file=/etc/sudoers.d/lanparty-captive mode=0440
-www-data ALL=(root) NOPASSWD: /usr/local/sbin/lanparty-captive-sync ""
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/lanparty-captive-sync "", /usr/local/sbin/lanparty-captive-sync list
 ```
 
 The portal syncs only when something changes: there is no timer.
@@ -215,9 +246,13 @@ have=$(nft list set inet captive through | grep -oE '([0-9a-f]{2}:){5}[0-9a-f]{2
 ```
 
 ```sh verify
-# the portal may run the sync, and only that
+# the portal may run the sync and its list, and only those
 sudo -u www-data sudo -n -l /usr/local/sbin/lanparty-captive-sync >/dev/null ||
 	{ echo "www-data may not run lanparty-captive-sync"; exit 1; }
+sudo -u www-data sudo -n -l /usr/local/sbin/lanparty-captive-sync list >/dev/null ||
+	{ echo "www-data may not run lanparty-captive-sync list"; exit 1; }
+! sudo -u www-data sudo -n -l /usr/local/sbin/lanparty-captive-sync other >/dev/null 2>&1 ||
+	{ echo "www-data may run lanparty-captive-sync with any argument"; exit 1; }
 ```
 
 ## What to expect

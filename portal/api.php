@@ -226,6 +226,7 @@ switch ($do) {
 
     case 'devices':
         out(['ok' => true, 'wan' => wan_mode(), 'devices' => devices_list(),
+             'firewall' => internet_firewall() !== null,   // false: "internet" is only the plan
              'users' => all('SELECT id, name FROM users ORDER BY name COLLATE NOCASE')]);
 
     case 'device.set':

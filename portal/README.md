@@ -139,15 +139,18 @@ at the server, over IPv4 only, and Apache hands them to `captive.php`:
 **"Devices…"** in the admin panel lists dnsmasq's leases and every row of `macs`. There
 the admin gives a device to a person and lets it through: a console to its owner, a NAS to
 themselves. Such a device then passes the captive check as well. It goes back to locked
-when someone else signs in on it.
+when someone else signs in on it. Its "internet" column is what the firewall has right
+now (`sudo lanparty-captive-sync list`), with "should be …" where the portal wants
+otherwise.
 
 **The firewall's set is updated just in time, with no timer:**
 - `internet_sync_if_changed()` runs before each API answer, and at the end of every
   request that wrote to the database.
 - It computes the list (`lib/admin.php internet`) and compares it with
   `data/internet.state`.
-- Only if they differ does it run `sudo lanparty-captive-sync`, which reads the same list
-  and replaces the firewall's sets. It also keeps the list in a file that the firewall
+- Only if they differ does it run `sudo lanparty-captive-sync`. That reads the same list,
+  compares it with the firewall's, and adds or deletes the MACs that differ, one at a
+  time, in one transaction. It also keeps the whole list in a file that the firewall
   includes, so a reload of the firewall loads it along with the rules.
 - One request at a time does this (`flock` on `data/internet.lock`). Two syncs finishing
   in the other order would leave the older list in the firewall but the newer one in the

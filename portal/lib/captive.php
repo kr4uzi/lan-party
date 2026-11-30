@@ -141,6 +141,35 @@ function internet_state(): array
     return [$mode, $macs];
 }
 
+/** lanparty-captive-sync (230-captive-portal.md), or '' where the doc is not applied. */
+function internet_sync_cmd(): string
+{
+    return getenv('PORTAL_INTERNET_SYNC') ?: (is_executable('/usr/local/sbin/lanparty-captive-sync')
+        ? 'sudo -n /usr/local/sbin/lanparty-captive-sync' : '');
+}
+
+/**
+ * What the firewall has right now: [gated, MACs], or null without a firewall to ask. For
+ * the Devices dialog, which shows the firewall's truth, not what the portal expects.
+ */
+function internet_firewall(bool $again = false): ?array
+{
+    static $fw = false;   // asked once per request
+    if ($fw !== false && !$again) {
+        return $fw;
+    }
+    $fw = null;
+    $cmd = internet_sync_cmd();
+    if ($cmd !== '') {
+        exec($cmd . ' list 2>/dev/null', $out, $rc);
+        if ($rc === 0 && $out) {
+            $gated = array_shift($out) === 'gated';
+            $fw = [$gated, array_values(preg_grep('/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/', $out))];
+        }
+    }
+    return $fw;
+}
+
 /**
  * Runs once at the end of every request that wrote to the database. If that changed who
  * reaches the internet, the firewall is updated right away, in time for the device's next
@@ -152,8 +181,7 @@ function internet_sync_if_changed(): void
     if ((int) one('SELECT total_changes() AS n')['n'] === 0) {
         return;
     }
-    $cmd = getenv('PORTAL_INTERNET_SYNC') ?: (is_executable('/usr/local/sbin/lanparty-captive-sync')
-        ? 'sudo -n /usr/local/sbin/lanparty-captive-sync' : '');
+    $cmd = internet_sync_cmd();
     if ($cmd === '') {
         return;   // 230-captive-portal.md is not applied: no firewall to keep in step
     }
@@ -204,7 +232,8 @@ function devices_list(): array
             $list[$mac] = ['mac' => $mac, 'ip' => $f[2], 'host' => $f[3] === '*' ? '' : $f[3]];
         }
     }
-    [$mode, $online] = internet_state();
+    [$mode, $online] = internet_state();   // what should be
+    $fw = internet_firewall();             // what is
     foreach (all('SELECT u.*, m.mac, m.last_ip, m.label, m.unlocked FROM macs m JOIN users u ON u.id = m.user_id') as $r) {
         $list[$r['mac']] = ($list[$r['mac']] ?? ['mac' => $r['mac'], 'ip' => $r['last_ip'], 'host' => '']) + [
             'user_id'    => (int) $r['id'],
@@ -216,7 +245,8 @@ function devices_list(): array
     }
     foreach ($list as &$d) {
         $d += ['user_id' => 0, 'user' => '', 'label' => '', 'unlocked' => false, 'registered' => false];
-        $d['internet'] = $mode === 'all' || in_array($d['mac'], $online, true);
+        $d['want'] = $mode === 'all' || in_array($d['mac'], $online, true);
+        $d['internet'] = $fw === null ? $d['want'] : (!$fw[0] || in_array($d['mac'], $fw[1], true));
     }
     unset($d);
     usort($list, fn ($a, $b) => [$a['user'] === '', $a['host'], $a['mac']] <=> [$b['user'] === '', $b['host'], $b['mac']]);
