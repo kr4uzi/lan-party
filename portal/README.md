@@ -147,7 +147,8 @@ when someone else signs in on it.
 - It computes the list (`lib/admin.php internet`) and compares it with
   `data/internet.state`.
 - Only if they differ does it run `sudo lanparty-captive-sync`, which reads the same list
-  and replaces the firewall's sets.
+  and replaces the firewall's sets. It also keeps the list in a file that the firewall
+  includes, so a reload of the firewall loads it along with the rules.
 - One request at a time does this (`flock` on `data/internet.lock`). Two syncs finishing
   in the other order would leave the older list in the firewall but the newer one in the
   file, and nothing would sync again.

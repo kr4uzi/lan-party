@@ -126,7 +126,11 @@ device that is through. The two sets are the portal's:
 - `gated`: the LAN interface, or nothing in mode `all`.
 - `through`: the MACs that are through.
 
-Until the portal has filled them, the LAN is gated with nobody through.
+Their contents are a file of their own, `/var/lib/lanparty-captive/sets.nft`, which the
+sync writes and the table includes. Every start or reload of the firewall therefore loads
+the current list in the same transaction as the rules: no moment with the sets empty,
+which would drop every device's packets until something filled them again. Until the
+first sync there is no such file, and the LAN is gated with nobody through.
 
 `/etc/nftables.d/lanparty-captive.nft`
 ```nft file=/etc/nftables.d/lanparty-captive.nft
@@ -139,25 +143,37 @@ table inet captive {
 		iifname @gated oifname $UPLINKS ether saddr != @through drop
 	}
 }
+# the portal's list, written by lanparty-captive-sync (none yet: the defaults above)
+include "/var/lib/lanparty-captive/*.nft"
 ```
 
 The sync takes no arguments, so nothing from the web reaches it. It asks the portal (as
-`www-data`, the database's owner) and replaces both sets in one transaction.
+`www-data`, the database's owner) and writes the commands that replace both sets. It
+applies them as one transaction, and only once the firewall took them does it put the file
+in place for the next start or reload.
 `/usr/local/sbin/lanparty-captive-sync`
 ```sh file=/usr/local/sbin/lanparty-captive-sync mode=0755
 #!/bin/sh
 # The firewall's view of the captive portal (230-captive-portal.md). Run by the portal
-# (sudo) when who reaches the internet changes, and by nftables after it (re)loads.
+# (sudo) when who reaches the internet changes.
 set -eu
+dir=/var/lib/lanparty-captive
 state=$(runuser -u www-data -- php /srv/portal/lib/admin.php internet)
 mode=$(printf '%s\n' "$state" | sed -n 1p)
 macs=$(printf '%s\n' "$state" | sed 1d | grep -E '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$' | paste -sd, -) || true
+mkdir -p "$dir"
+tmp=$(mktemp "$dir/.sets.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
 {
+	echo "# written by lanparty-captive-sync: WAN mode $mode"
 	echo "flush set inet captive gated"
 	echo "flush set inet captive through"
 	[ "$mode" = all ] || echo 'add element inet captive gated { "partylan" }'
 	[ -z "$macs" ] || echo "add element inet captive through { $macs }"
-} | nft -f -
+} > "$tmp"
+nft -f "$tmp"                         # one transaction: never empty in between
+chmod 0644 "$tmp"
+mv "$tmp" "$dir/sets.nft"             # what the next start or reload loads
 ```
 
 The portal may run exactly that, with no arguments (`""`), and nothing else:
@@ -166,20 +182,13 @@ The portal may run exactly that, with no arguments (`""`), and nothing else:
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/lanparty-captive-sync ""
 ```
 
-A start or reload of nftables (`120-firewall.md`) flushes the ruleset, sets included, so it
-syncs right after. The portal itself syncs only when something changes: there is no timer.
-`/etc/systemd/system/nftables.service.d/lanparty-captive.conf`
-```ini file=/etc/systemd/system/nftables.service.d/lanparty-captive.conf
-[Service]
-ExecStartPost=-/usr/local/sbin/lanparty-captive-sync
-ExecReload=-/usr/local/sbin/lanparty-captive-sync
-```
+The portal syncs only when something changes: there is no timer.
 
 ```sh run
 visudo -cf /etc/sudoers.d/lanparty-captive
 nft -c -f /etc/nftables.conf
-systemctl daemon-reload
-systemctl restart nftables      # loads the table, then syncs it
+systemctl restart nftables      # loads the table, with the last list if there is one
+lanparty-captive-sync           # the portal's list now, and the file for every reload after
 ```
 
 ```sh verify
@@ -194,6 +203,15 @@ if [ "$mode" = all ]; then
 else
 	nft list set inet captive gated | grep -q '"partylan"' || { echo "mode $mode, but the LAN is not gated"; exit 1; }
 fi
+```
+
+```sh verify
+# a reload brings back the same list: it comes from the sync's file, not from a later sync
+f=/var/lib/lanparty-captive/sets.nft
+[ -f "$f" ] || { echo "no $f: lanparty-captive-sync"; exit 1; }
+want=$(grep -oE '([0-9a-f]{2}:){5}[0-9a-f]{2}' "$f" | sort)
+have=$(nft list set inet captive through | grep -oE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | sort)
+[ "$want" = "$have" ] || { echo "$f differs from the firewall: lanparty-captive-sync"; exit 1; }
 ```
 
 ```sh verify
@@ -214,8 +232,11 @@ sudo -u www-data sudo -n -l /usr/local/sbin/lanparty-captive-sync >/dev/null ||
 - **Unregistered devices in mode `register` or `explicit`:** LAN yes, internet no. In
   `explicit`, a registered device's sign-in window closes, but it stays offline until the
   admin lets it through.
-- **Loading the firewall by hand** (`nft -f /etc/nftables.conf`) empties the sets: run
-  `lanparty-captive-sync` after it, or use `systemctl reload nftables`, which does.
+- **Reloading the firewall** (`systemctl reload nftables`, or `nft -f /etc/nftables.conf`
+  by hand) keeps the list and running downloads: the sets come from the sync's file, in
+  the same transaction as the rules.
+- **Removing a device, or a stricter mode,** stops its running connections as well, not
+  only new ones: the rule looks at every packet.
 - **The admin helping at a guest's seat** signs in at `http://lanparty/login.php` in a
   private window. That leaves the device to its owner (`portal/README.md`, "The side
   door").

@@ -144,8 +144,8 @@ function internet_state(): array
 /**
  * Runs once at the end of every request that wrote to the database. If that changed who
  * reaches the internet, the firewall is updated right away, in time for the device's next
- * connectivity check. data/internet.state is what was synced last. When the firewall
- * reloads, nftables runs the sync itself (a reload empties the sets).
+ * connectivity check. data/internet.state is what was synced last. A reload of the
+ * firewall needs nothing from here: it loads the list the sync last wrote to a file.
  */
 function internet_sync_if_changed(): void
 {
