@@ -121,20 +121,10 @@ right: iPXE checks the certificate's validity dates against the RTC.
 
 ### Cross-signed roots (offline)
 
-Official iPXE builds trust only the iPXE root CA. Public CAs (Let's Encrypt's
-ISRG Root X1/X2, `c92eb62f.der` / `5027e795.der`) are reached through
-cross-signed certificates that iPXE fetches from
-`http://ca.ipxe.org/auto/<crc32 of issuer>.der` while validating.
-`autoexec.ipxe` points the `crosscert` setting at a local mirror, so this
-works at an offline party:
-
-```sh
-mkdir -p /srv/pxe/crosscert
-wget -q -r -l1 -nd -np -A '*.der' -P /srv/pxe/crosscert http://ca.ipxe.org/auto/
-```
-
-The files are signed by the iPXE root CA, so plain HTTP is fine. Refresh
-before each party (ca.ipxe.org re-issues them).
+Official iPXE builds trust only the iPXE root CA. They reach Let's Encrypt's
+roots through cross-signed certificates, from a copy on the server that
+`400-pxe.md` ("Certificates for HTTPS") keeps; apply it again before each
+party. Without that copy the HTTPS login fails and the menu offers plain HTTP.
 
 ## iPXE details
 
