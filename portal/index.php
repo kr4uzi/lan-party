@@ -2,6 +2,7 @@
 require_once __DIR__ . '/lib/db.php';
 require_once __DIR__ . '/lib/auth.php';
 require_once __DIR__ . '/lib/slots.php';
+require_once __DIR__ . '/lib/directory.php';
 
 $csrf = csrf_token();          // mints the cookie before anything can POST
 $user = current_user();
@@ -76,6 +77,18 @@ async function doLogin(e) {
             </form>
             <p class="hint">Drag a slot to move it. Double-click to rename. Click to
                assign someone or see its addresses.</p>
+            <?php if (directory_available()): ?>
+            <details class="live" ontoggle="if (this.open) liveLoad()">
+                <summary>Windows Live accounts</summary>
+                <table id="livelist"></table>
+                <form onsubmit="return liveCreate(event)">
+                    <input name="name" placeholder="name (a-z 0-9 . _ -)" autocomplete="off" required>
+                    <input name="pass" type="password" placeholder="password" autocomplete="new-password" required>
+                    <label><input type="checkbox" name="admin"> admin (manages the golden image)</label>
+                    <button>Add account</button>
+                </form>
+            </details>
+            <?php endif; ?>
         </div>
         <?php endif; ?>
         <p class="me">signed in as <b><?= h($user['name']) ?></b><?= $admin ? ' (admin)' : '' ?>

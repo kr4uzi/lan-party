@@ -36,6 +36,16 @@ PUBLIC_NAME=lan.example.com
 
 # 420-pxe-thinclient.md passes the build settings on (PORTAL_URL, SHARE_HOST, ...)
 
+# 441-liveboot-storage.md (only with the liveboot feature) -- the disk for the images, wiped;
+# or a sparse file as the disk, with its size (a VM, no spare disk)
+WIN_LIVEBOOT_DISK=/dev/sdb
+WIN_LIVEBOOT_DISK_SIZE=
+
+# 440-liveboot-directory.md (only with liveboot) -- the login's AD domain, under a domain you
+# own, and its Administrator password (upper and lower case, digits, 8 or more characters)
+AD_DOMAIN=ad.lan.example.com
+AD_ADMIN_PASSWORD=
+
 # The optional parts. Each doc that is optional names its feature at its top:
 #   wifi-uplink | wifi-ap   110  wifi as uplink, or as access point (one radio: one of them)
 #   godaddy                 210  automated DNS challenge for the certificate

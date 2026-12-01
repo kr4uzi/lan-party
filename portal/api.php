@@ -4,6 +4,7 @@
 require_once __DIR__ . '/lib/db.php';
 require_once __DIR__ . '/lib/auth.php';
 require_once __DIR__ . '/lib/slots.php';
+require_once __DIR__ . '/lib/directory.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -76,6 +77,29 @@ if ($do === 'say') {
 // Checked here on the server. Hiding the controls in the UI is not a permission model.
 if (!is_admin($user)) {
     fail('admin only', 403);
+}
+
+// Windows Live accounts (lib/directory.php), separate from the portal's users. The helper
+// behind the socket checks every field itself; this only passes the known ones on.
+if (str_starts_with($do, 'live.')) {
+    $action = substr($do, 5);
+    if (!in_array($action, ['list', 'create', 'edit', 'delete'], true)) {
+        fail('unknown action: ' . $do, 404);
+    }
+    if (!directory_available()) {
+        fail('Windows Live accounts are not set up on this server', 404);
+    }
+    $request = ['do' => $action];
+    foreach (['name', 'password', 'user', 'admin'] as $key) {
+        if (array_key_exists($key, $body)) {
+            $request[$key] = $body[$key];
+        }
+    }
+    $answer = directory_call($request);
+    if (empty($answer['ok'])) {
+        fail((string) ($answer['error'] ?? 'refused'));
+    }
+    out($answer);
 }
 
 switch ($do) {

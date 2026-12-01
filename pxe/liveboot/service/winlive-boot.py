@@ -31,6 +31,12 @@ IQN = 'iqn.2026-10.party.lan:winlive:'
 MAC = re.compile(r'^[0-9a-f]{2}(?:-[0-9a-f]{2}){5}$')
 HEX = re.compile(r'^[0-9a-f]*$')
 NAME = re.compile(r'^[a-z0-9][a-z0-9_.-]{0,31}$')
+# tgt sends each initiator a NOP-In every NOP_INTERVAL seconds and drops the connection after
+# NOP_COUNT unanswered ones. Windows never logs out of its boot session, so without this a
+# client that is switched off holds its target "active" until TCP gives up (minutes to never),
+# and tgt refuses to delete the target. iPXE does not answer NOP-In: tgt drops its connection
+# and iPXE reconnects on its next read, which boots fine (tested with 2 s x 3).
+NOP_INTERVAL, NOP_COUNT = 5, 4
 
 class CommandError(Exception):
     def __init__(self, code, output):
@@ -83,6 +89,19 @@ def client(q):
     return mac, hashlib.sha256(key.encode()).hexdigest()[:12]
 
 
+def boot_script(commands):
+    """An iPXE script that stops at the first failing command and waits, with that
+    command's error on the screen, instead of dropping back to the menu at once."""
+    lines = ['#!ipxe']
+    for command in commands:
+        raw = command.startswith(('echo ', 'prompt '))   # prompt lines handle their own result
+        lines.append(command if raw else command + ' || goto wl-failed')
+    return '\n'.join(lines + [
+        'exit', ':wl-failed', 'echo',
+        'echo Windows Live: the step above failed, see its error.',
+        'prompt Press any key to go back to the menu... ||', 'exit 1', ''])
+
+
 def error_script(message):
     return ('#!ipxe\necho ' + safe_text(message) +
             '\nprompt --timeout 10000 Press any key to continue... ||\nexit\n')
@@ -128,10 +147,13 @@ class Service:
             os.fsync(f.fileno())
         os.replace(tmp, self.meta_path)
 
-    def run(self, *args, **kwargs):
+    def run(self, *args, expected=None, **kwargs):
+        """expected(error) true: the caller retries this failure and logs on its own."""
         try:
             return self.runner.run(list(args), **kwargs)
         except (CommandError, OSError, subprocess.TimeoutExpired) as error:
+            if expected and isinstance(error, CommandError) and expected(error):
+                raise
             # LDAP credentials are sent only on stdin; redact them even if a
             # subprocess unexpectedly includes them in its error output.
             secret = kwargs.get('data')
@@ -175,10 +197,35 @@ class Service:
         raw = self.run('tgtadm', '--lld', 'iscsi', '--op', 'show', '--mode', 'target')
         return {m.group(2): int(m.group(1)) for m in re.finditer(r'^Target\s+(\d+):\s+(\S+)', raw, re.M) if m.group(2).startswith(IQN)}
 
+    def probe(self, tid):
+        for name, value in (('nop_interval', NOP_INTERVAL), ('nop_count', NOP_COUNT)):
+            self.run('tgtadm', '--lld', 'iscsi', '--op', 'update', '--mode', 'target',
+                     '--tid', str(tid), '-n', name, '-v', str(value))
+
     def delete_target(self, name):
         tid = self.targets().get(IQN + name)
-        if tid is not None:
-            self.run('tgtadm', '--lld', 'iscsi', '--op', 'delete', '--force', '--mode', 'target', '--tid', str(tid))
+        if tid is None:
+            return
+        # The session of a client that was switched off keeps the target active until the
+        # NOP probes give up on it; wait that long instead of failing the request.
+        def active(error):
+            return 'still active' in error.output.lower()
+        attempts = NOP_INTERVAL * NOP_COUNT + 5
+        for attempt in range(attempts):
+            last = attempt == attempts - 1
+            try:
+                self.run('tgtadm', '--lld', 'iscsi', '--op', 'delete', '--force', '--mode', 'target',
+                         '--tid', str(tid), expected=None if last else active)
+                if attempt:
+                    print(f'Deleted target {name} after {attempt} s', file=sys.stderr)
+                return
+            except CommandError as e:
+                if last or not active(e):
+                    raise
+                if not attempt:
+                    print(f'Target {name} still has a session; waiting up to {attempts - 1} s '
+                          'for the NOP probes to drop it', file=sys.stderr)
+                self.sleep(1)
 
     def export(self, name):
         targets = self.targets()
@@ -195,62 +242,51 @@ class Service:
         self.run(*common, '--op', 'new', '--mode', 'target', '--tid', str(tid), '-T', IQN + name)
         try:
             self.run(*common, '--op', 'new', '--mode', 'logicalunit', '--tid', str(tid), '--lun', '1', '-b', '/dev/winlive/' + name, '--bsoflags', 'direct')
-            self.run(*common, '--op', 'update', '--mode', 'logicalunit', '--tid', str(tid), '--lun', '1', '--params', 'thin_provisioning=1')
+            # No thin_provisioning=1: tgt answers the resulting UNMAP with a hole punch, which
+            # LVM thin volumes refuse (no write-zeroes), so Windows got I/O errors for its TRIM.
             self.run(*common, '--op', 'bind', '--mode', 'target', '--tid', str(tid), '-I', 'ALL')
+            self.probe(tid)
         except Exception:
             self.delete_target(name)
             raise
 
-    def export_media(self):
-        path = self.env.get('WINLIVE_INSTALL_ISO', '')
-        if not path or not Path(path).is_file():
-            raise ValueError('WINLIVE_INSTALL_ISO must name an existing install ISO')
-        targets = self.targets()
-        if IQN + 'install-media' in targets:
-            return
-        raw = self.run('tgtadm', '--lld', 'iscsi', '--op', 'show', '--mode', 'target')
-        used = {int(x) for x in re.findall(r'^Target\s+(\d+):', raw, re.M)}
-        tid = str(next(i for i in range(1, 65536) if i not in used))
-        common = ('tgtadm', '--lld', 'iscsi')
-        self.run(*common, '--op', 'new', '--mode', 'target', '--tid', tid, '-T', IQN + 'install-media')
-        try:
-            self.run(*common, '--op', 'new', '--mode', 'logicalunit', '--tid', tid, '--lun', '1', '-b', path, '--device-type', 'cd')
-            self.run(*common, '--op', 'bind', '--mode', 'target', '--tid', tid, '-I', 'ALL')
-        except Exception:
-            self.delete_target('install-media')
-            raise
-
     def remove(self, name):
         self.delete_target(name)
+        def busy(error):
+            return any(text in error.output.lower() for text in ('in use', 'open logical volume', 'resource busy'))
         for attempt in range(16):
             try:
-                self.run('lvremove', '-f', 'winlive/' + name)
+                self.run('lvremove', '-f', 'winlive/' + name, expected=None if attempt == 15 else busy)
                 return
             except CommandError as e:
-                if not any(text in e.output.lower() for text in ('in use', 'open logical volume', 'resource busy')) or attempt == 15:
+                if not busy(e) or attempt == 15:
                     raise
                 self.sleep(.2)
 
     def snapshot(self, name, origin):
         self.run('lvcreate', '-s', '-n', name, 'winlive/' + origin)
-        self.run('lvchange', '-ay', '-K', '-p', 'rw', 'winlive/' + name)
+        # LVM (2.03) refuses -K (--ignoreactivationskip) together with -p, and -p rw on a
+        # volume that is writable already (a thin snapshot of a read-only one is)
+        if self.lvs()[name]['lv_attr'][1] == 'r':
+            self.run('lvchange', '-p', 'rw', 'winlive/' + name)
+        self.run('lvchange', '-ay', '-K', 'winlive/' + name)
 
     def reconcile(self):
         with self.lock:
             volumes = self.lvs()
             for iqn in list(self.targets()):
                 name = iqn[len(IQN):]
-                if name not in volumes and not (name == 'install-media' and (self.meta.get('edit') or {}).get('mode') == 'install'):
+                if name not in volumes:
                     self.delete_target(name)
             targets = self.targets()
+            for tid in targets.values():   # also targets exported before the probes existed
+                self.probe(tid)
             for name in list(volumes):
                 if name.startswith('live-') and IQN + name not in targets:
                     self.remove(name)
             edit = self.meta.get('edit')
             if edit and edit['lv'] in volumes:
                 self.export(edit['lv'])
-                if edit['mode'] == 'install':
-                    self.export_media()
             for entry in self.meta.get('onboarding', {}).values():
                 if entry['lv'] in volumes:
                     self.export(entry['lv'])
@@ -279,6 +315,16 @@ class Service:
                 return 'model', ''
             return 'onboard', 'This hardware needs one-time NIC onboarding.'
 
+    def resume_script(self, edit):
+        """Every boot of the machine the golden image is installed or edited on goes back to
+        it; a short pause lets the admin reach the normal menu instead (any key)."""
+        what = 'Windows Setup continues' if edit['mode'] == 'install' else 'read-write, unsealed'
+        commands = [f"echo Windows Live: booting {edit['lv']} ({what})."]
+        pause = int(self.env.get('WINLIVE_RESUME_PAUSE', '3'))
+        if pause > 0:
+            commands.append(f'prompt --timeout {pause * 1000} Press any key for the menu... && exit ||')
+        return boot_script(commands + ['sanboot ' + self.san(edit['lv'])])
+
     def san(self, name):
         return f'iscsi:{self.ip}:::1:{IQN}{name}'
 
@@ -288,7 +334,7 @@ class Service:
             edit = self.meta.get('edit')
             if edit and edit['mac'] == mac:
                 self.export(edit['lv'])
-                return '#!ipxe\nsanboot ' + self.san(edit['lv']) + '\n'
+                return boot_script(['sanboot ' + self.san(edit['lv'])])
             volumes = self.lvs()
             rev = self.current(volumes)
             if not rev:
@@ -331,7 +377,7 @@ class Service:
             else:
                 self.snapshot(live, origin)
             self.export(live)
-            return '#!ipxe\nsanboot ' + self.san(live) + '\n'
+            return boot_script(['sanboot ' + self.san(live)])
 
     def admin(self, action, q):
         mac, fp = client(q)
@@ -341,8 +387,6 @@ class Service:
                 if not edit:
                     raise ActionError('No golden image is being edited')
                 self.delete_target(edit['lv'])
-                if edit['mode'] == 'install':
-                    self.delete_target('install-media')
                 self.run('lvchange', '-p', 'r', 'winlive/' + edit['lv'])
                 self.meta['edit'] = None
                 self.save()
@@ -362,8 +406,8 @@ class Service:
                 self.snapshot(name, f"golden-r{current}")
                 mode = 'maintain'
             elif action == 'new':
-                if not Path(self.env.get('WINLIVE_INSTALL_ISO', '')).is_file():
-                    raise ActionError('Install ISO is not configured')
+                if not self.install_files():
+                    raise ActionError('Install image is not configured')
                 size = self.env.get('WINLIVE_GOLDEN_SIZE', '64G')
                 if not re.fullmatch(r'[1-9][0-9]*[KMGTP]', size, re.I):
                     raise ActionError('Invalid golden size')
@@ -375,9 +419,7 @@ class Service:
             self.meta['edit'] = {'mac': mac, 'lv': name, 'mode': mode}
             self.save()
             self.export(name)
-            if mode == 'install':
-                self.export_media()
-            return self.winpe(q, name, True) if mode == 'install' else '#!ipxe\nsanboot ' + self.san(name) + '\n'
+            return self.winpe(q, name, True) if mode == 'install' else boot_script(['sanboot ' + self.san(name)])
 
     def authenticate(self, user, password):
         suffix = self.env.get('WINLIVE_UPN_SUFFIX', '')
@@ -390,7 +432,8 @@ class Service:
         name = parts[0]
         upn = name + '@' + suffix
         uri = self.env.get('WINLIVE_LDAP_URI', '')
-        base = self.env.get('WINLIVE_LDAP_BASE', '')
+        # the domain's naming context: ad.example.org -> DC=ad,DC=example,DC=org
+        base = self.env.get('WINLIVE_LDAP_BASE') or ','.join('DC=' + p for p in suffix.split('.'))
         tls_env = {
             'LDAPTLS_CACERT': self.env.get('WINLIVE_LDAP_CA', ''),
             'LDAPTLS_REQCERT': 'demand',
@@ -509,16 +552,27 @@ class Service:
             print('windrv lookup failed: ' + type(error).__name__, file=sys.stderr)
             return []
 
+    def install_files(self):
+        """The PXE tree's Windows install (pxe/win, as menu.php boots it) for a new golden image:
+        (pxe URL, boot WIM, install WIM, answer file), or None if it is not configured."""
+        pxe = self.env.get('WINLIVE_PXE_HTTP', f'http://{self.ip}/pxe/win').rstrip('/')
+        files = [self.env.get('WINLIVE_BOOT_WIM', 'win11/boot.wim'),
+                 self.env.get('WINLIVE_INSTALL_WIM', ''),
+                 self.env.get('WINLIVE_UNATTEND', 'win11/liveboot.xml')]
+        if not re.fullmatch(r'https?://[a-zA-Z0-9.:-]+(?:/[a-zA-Z0-9_./-]*)?', pxe):
+            return None
+        if not all(re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_./-]*', f) and '..' not in f for f in files):
+            return None
+        return pxe, *files
+
     def winpe(self, q, name, install):
-        base = self.base(False)
-        drivers = [] if install else self.driver(q)
-        kind = 'win' if install else 'onboard'
-        lines = ['#!ipxe', 'sanhook ' + self.san(name)]
         if install:
-            lines.append('sanhook ' + self.san('install-media'))
-        lines.append('kernel ' + base + '/wimboot')
-        if not install and not drivers:
-            lines.insert(1, 'echo No injected NIC driver; WinPE must provide one.')
+            return self.install_script(name)
+        base = self.base(False)
+        drivers = self.driver(q)
+        lines = ['sanhook ' + self.san(name), 'kernel ' + base + '/wimboot']
+        if not drivers:
+            lines.insert(0, 'echo No injected NIC driver; WinPE must provide one.')
         http = self.env.get('WINLIVE_WINDRV_HTTP', '').rstrip('/')
         if drivers and not re.fullmatch(r'https?://[a-zA-Z0-9.:-]+(?:/[a-zA-Z0-9_./-]*)?', http):
             drivers = []
@@ -526,14 +580,27 @@ class Service:
             lines.append(f'initrd -n ipxe-driver-target-{ident}.cab {http}/download.php?target={ident}')
         # The generated command file is requested separately and contains only validated IDs.
         qs = urlencode({k: v for k, v in q.items() if k in ('mac','nic','busloc','ven','dev','subven','subsys','rev','class')})
-        if not install:
-            lines += ['initrd -n startnet.cmd ' + base + '/onboard-startnet?' + qs,
-                      'initrd -n nic-onboard.exe ' + base + '/onboard/nic-onboard.exe']
-        else:
-            lines.append('initrd -n autounattend.xml ' + base + '/win/autounattend.xml')
-        for dest, src in [('BCD','bcd'), ('boot.sdi','boot.sdi'), ('boot.wim','boot.wim' if install else 'winpe-live.wim')]:
-            lines.append(f'initrd -n {dest} {base}/{kind}/{src}')
-        return '\n'.join(lines + ['boot', ''])
+        lines += ['initrd -n startnet.cmd ' + base + '/onboard-startnet?' + qs,
+                  'initrd -n nic-onboard.exe ' + base + '/onboard/nic-onboard.exe']
+        for dest, src in [('BCD','bcd'), ('boot.sdi','boot.sdi'), ('boot.wim','winpe-live.wim')]:
+            lines.append(f'initrd -n {dest} {base}/onboard/{src}')
+        return boot_script(lines + ['boot'])
+
+    def install_script(self, name):
+        """New golden image: the golden disk as iSCSI boot disk (iBFT) and the PXE tree's
+        Windows install around it, the same files menu.php boots (pxe/win/menu.php)."""
+        pxe, boot, install, unattend = self.install_files()
+        # wait-disk: Setup must not start before Windows has connected the golden disk.
+        params = urlencode({'install-wim': install, 'unattend': unattend, 'wait-disk': '1'})
+        return boot_script([
+            'sanhook ' + self.san(name),
+            f'kernel {pxe}/wimboot',
+            f'initrd -n BCD {pxe}/BCD BCD',
+            f'initrd -n boot.sdi {pxe}/boot.sdi boot.sdi',
+            f'initrd -n boot.wim {pxe}/{boot} boot.wim',
+            f'initrd -n winpeshl.ini {pxe}/winpeshl.ini winpeshl.ini',
+            f'initrd -n ipxe-startnet.cmd {pxe}/startnet.php?{params} ipxe-startnet.cmd',
+            'boot'])
 
     def startnet(self, q):
         lines = ['@echo off']
@@ -646,7 +713,7 @@ class Handler(BaseHTTPRequestHandler):
                     edit = svc.meta.get('edit')
                     if edit and edit['mac'] == mac:
                         svc.export(edit['lv'])
-                        return self.send(200, '#!ipxe\nsanboot ' + svc.san(edit['lv']) + '\n')
+                        return self.send(200, svc.resume_script(edit))
                 return self.send(200, '#!ipxe\nexit\n')
             if parsed.path == '/boot.ipxe' and not post:
                 with svc.lock:

@@ -18,7 +18,13 @@ Execute the Script
 This Windows 11 installation takes less than 10 GB!
 
 ## WinPE
-Note: ADK 10.1.28000.1 (November 2025) has issues with driver loading, 10.1.26100.2454 (December 2024) was working fine though.
+```ps
+powershell -ExecutionPolicy Bypass -File .\build-winpe.ps1 -Kind Install
+```
+The result is `out\boot.wim`. `-Kind All` (the default) also builds the onboarding WinPE
+of `442-liveboot-menu.md`.
+
+By hand, with the ADK installed:
 Launch the "Deployment and Imaging Tools Environment" as Administrator
 ```
 prompt $g
@@ -48,7 +54,7 @@ dism /Export-Image /SourceImageFile:C:\winpe\media\sources\boot.wim /Destination
 
 ## On the server
 The menu (`pxe/win/config.php`, entries `win11` and `tiny11`) expects these under `/srv/pxe/win/`:
-`win11/boot.wim` (the `bootamd64.wim` from "WinPE" above), `win11/install.wim` (from the
+`win11/boot.wim` (the script's `out\boot.wim` or the `bootamd64.wim` from "WinPE" above), `win11/install.wim` (from the
 ISO's `sources/`), and for the debloated entry `win11/tiny11pro.wim` (from tiny11's ISO).
 ```sh manual
 scp win11/boot.wim win11/install.wim 10.10.0.1:/srv/pxe/win/win11/
@@ -69,6 +75,19 @@ for wim in boot.wim install.wim tiny11pro.wim; do
 	if [ -s "$wim" ]; then scan "$wim"; fi
 done
 ```
+
+### Liveboot golden image
+New golden image (`442-liveboot-menu.md`) installs from the same tree: `win11/boot.wim`,
+an install image and `win11/liveboot.xml` (from `pxe/win/win11/`; it wipes disk 0, so it
+is only for the liveboot path). The install image goes next to `install.wim`, e.g.
+tiny11's: the ISO has `sources/install.esd`, exported once as a WIM for Setup's
+`/InstallFrom`:
+```sh manual
+mount -o loop,ro tiny11-core.iso /mnt
+wimlib-imagex export /mnt/sources/install.esd all /srv/pxe/win/win11/tiny11-core.wim --compress=LZX
+umount /mnt
+```
+The boot service names it in `WINLIVE_INSTALL_WIM=win11/tiny11-core.wim`.
 
 ```sh verify
 # the Windows 11 files are in place and the menu offers it to a client with an Intel NIC

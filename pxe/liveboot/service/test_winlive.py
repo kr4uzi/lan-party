@@ -24,6 +24,7 @@ class FakeRunner:
         self.targets = {}
         self.calls = []
         self.busy = {}
+        self.active = {}   # tid -> deletes refused while a dead session lingers
         self.down = False
         self.fail_command = None
         self.fail_output = 'simulated failure'
@@ -50,9 +51,14 @@ class FakeRunner:
             origin = args[-1].split('/')[-1] if '-s' in args else ''
             self.add_lv(name, origin=origin, active=not origin)
         elif command == 'lvchange':
+            if '-K' in args and '-p' in args:   # as LVM 2.03 does
+                raise w.CommandError(3, 'Command does not accept option: --ignoreactivationskip.')
             lv = self.lv[args[-1].split('/')[-1]]
             if '-p' in args:
-                lv['permission'] = args[args.index('-p') + 1]
+                want = args[args.index('-p') + 1]
+                if lv['permission'] == want:   # as LVM does
+                    raise w.CommandError(5, 'Logical volume is already ' + ('writable.' if want == 'rw' else 'read only.'))
+                lv['permission'] = want
             if '-ay' in args:
                 lv['active'] = True
             if '--addtag' in args:
@@ -71,6 +77,8 @@ class FakeRunner:
             tid = int(args[args.index('--tid') + 1])
             if op == 'new' and mode == 'target':
                 self.targets[tid] = {'iqn': args[args.index('-T') + 1], 'backing': ''}
+            elif op == 'update' and mode == 'target':
+                self.targets[tid][args[args.index('-n') + 1]] = int(args[args.index('-v') + 1])
             elif op == 'new' and mode == 'logicalunit':
                 path = args[args.index('-b') + 1]
                 if path.startswith('/dev/winlive/'):
@@ -79,6 +87,9 @@ class FakeRunner:
                         raise w.CommandError(1, 'inactive backing volume')
                 self.targets[tid]['backing'] = path
             elif op == 'delete':
+                if self.active.get(tid):
+                    self.active[tid] -= 1
+                    raise w.CommandError(22, 'tgtadm: this target is still active')
                 self.targets.pop(tid)
         elif command == 'ldapsearch':
             if self.down:
@@ -129,9 +140,7 @@ class Tests(unittest.TestCase):
         self.fake = FakeRunner()
         self.now = 1000
         self.sleeps = []
-        iso = Path(self.tmp.name) / 'install.iso'
-        iso.touch()
-        self.env = {'WINLIVE_INSTALL_ISO': str(iso), 'WINLIVE_ROOT': self.tmp.name,
+        self.env = {'WINLIVE_INSTALL_WIM': 'win11/tiny11-core.wim', 'WINLIVE_ROOT': self.tmp.name,
                     'WINLIVE_IP': '127.0.0.1', 'WINLIVE_UPN_SUFFIX': 'example.org',
                     'WINLIVE_HTTPS_URL': 'https://example.org/winlive'}
         self.s = self.service()
@@ -232,6 +241,16 @@ class Tests(unittest.TestCase):
         self.fake.down = True
         self.assertIn('the directory server does not answer', self.login()[2])
 
+    def test_ldap_base_follows_the_domain(self):
+        def base():
+            args = [c[0] for c in self.fake.calls if c[0][0] == 'ldapsearch'][-1]
+            return args[args.index('-b') + 1]
+        self.login()
+        self.assertEqual(base(), 'DC=example,DC=org')
+        self.s.env['WINLIVE_LDAP_BASE'] = 'OU=Party,DC=example,DC=org'
+        self.login()
+        self.assertEqual(base(), 'OU=Party,DC=example,DC=org')
+
     def test_https_proxy_detection(self):
         self.s.env['WINLIVE_HTTP_LOGIN'] = '0'
         self.assertIn('Plain HTTP login disabled', self.login()[2])
@@ -255,10 +274,11 @@ class Tests(unittest.TestCase):
         _, _, body = self.login('admin', query=dict(self.q, action='unseal'))
         self.assertIn('No sealed golden image', body)
         self.assertIn('prompt --timeout 10000', body)
-        self.s.env.pop('WINLIVE_INSTALL_ISO')
+        self.s.env.pop('WINLIVE_INSTALL_WIM')
         status, _, body = self.login('admin', query=dict(self.q, action='new'))
         self.assertEqual(status, 200)
-        self.assertIn('Install ISO is not configured', body)
+        self.assertIn('Install image is not configured', body)
+        self.assertNotIn('golden-r1', self.fake.lv)   # checked before anything is created
 
     def test_login_errors_are_scripts_with_success_status(self):
         self.fake.fail_command = 'lvs'
@@ -312,6 +332,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.request('/resume', query=self.other)[2], '#!ipxe\nexit\n')
         self.assertEqual(self.request('/boot.ipxe', query=self.other)[0], 403)
 
+    def test_resume_pauses_for_the_menu(self):
+        self.s.admin('new', self.q)
+        lines = self.request('/resume', query=self.q)[2].splitlines()
+        prompt = 'prompt --timeout 3000 Press any key for the menu... && exit ||'
+        sanboot = 'sanboot ' + self.s.san('golden-r1') + ' || goto wl-failed'
+        self.assertIn('echo Windows Live: booting golden-r1 (Windows Setup continues).', lines)
+        self.assertLess(lines.index(prompt), lines.index(sanboot))   # a key exits before the boot
+        self.s.env['WINLIVE_RESUME_PAUSE'] = '0'
+        body = self.request('/resume', query=self.q)[2]
+        self.assertNotIn('prompt --timeout', body)
+        self.assertIn(sanboot, body)
+
     def test_live_replacement_deletes_target_before_lv(self):
         self.seal_initial()
         self.s.boot(self.q)
@@ -358,6 +390,39 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.fake.lv[model]['permission'], 'r')
         self.assertEqual(self.fake.lv['live-' + self.other['mac']]['origin'], model)
 
+    def test_install_script_boots_the_pxe_install_around_the_golden_disk(self):
+        script = self.s.admin('new', self.q)
+        pxe = 'http://127.0.0.1/pxe/win'
+        lines = script.splitlines()
+        # one SAN device: the golden disk; Setup reads the install image from the share
+        self.assertEqual([l for l in lines if l.startswith('sanhook')],
+                         ['sanhook ' + self.s.san('golden-r1') + ' || goto wl-failed'])
+        self.assertNotIn('install-media', script)
+        self.assertNotIn('install-media', ' '.join(t['iqn'] for t in self.fake.targets.values()))
+        # the same files menu.php boots, and its startnet.php with the liveboot answer file
+        for line in (f'kernel {pxe}/wimboot', f'initrd -n BCD {pxe}/BCD BCD',
+                     f'initrd -n boot.sdi {pxe}/boot.sdi boot.sdi',
+                     f'initrd -n boot.wim {pxe}/win11/boot.wim boot.wim',
+                     f'initrd -n winpeshl.ini {pxe}/winpeshl.ini winpeshl.ini',
+                     f'initrd -n ipxe-startnet.cmd {pxe}/startnet.php?install-wim=win11%2Ftiny11-core.wim'
+                     '&unattend=win11%2Fliveboot.xml&wait-disk=1 ipxe-startnet.cmd'):
+            self.assertIn(line + ' || goto wl-failed', lines)
+        self.assertIn('boot || goto wl-failed', lines)
+        self.assertIn('prompt Press any key to go back to the menu... ||', lines)
+        for path in ('/winpe/winpeshl.ini', '/winpe/winlive-setup.cmd'):   # the old workaround
+            self.assertEqual(self.request(path)[0], 404)
+
+    def test_install_files_are_configurable_and_validated(self):
+        self.s.env.update(WINLIVE_PXE_HTTP='http://10.10.0.1/pxe/win/', WINLIVE_BOOT_WIM='win11/pe.wim',
+                          WINLIVE_UNATTEND='win11/golden.xml')
+        self.assertEqual(self.s.install_files(), ('http://10.10.0.1/pxe/win', 'win11/pe.wim',
+                                                  'win11/tiny11-core.wim', 'win11/golden.xml'))
+        for key, value in (('WINLIVE_INSTALL_WIM', '../etc/passwd'), ('WINLIVE_INSTALL_WIM', 'a b.wim'),
+                           ('WINLIVE_UNATTEND', 'x.xml&wait-disk=0'), ('WINLIVE_BOOT_WIM', '/abs.wim'),
+                           ('WINLIVE_PXE_HTTP', 'http://host/x y')):
+            env = dict(self.s.env, **{key: value})
+            self.assertIsNone(w.Service(env, self.fake, reconcile=False).install_files(), (key, value))
+
     def test_new_unseal_and_fingerprint_tag(self):
         self.s.admin('new', self.q)
         lv = self.fake.lv['golden-r1']
@@ -375,10 +440,71 @@ class Tests(unittest.TestCase):
         self.fake.add_lv('live-test')
         self.fake.busy['live-test'] = ['Logical volume winlive/live-test in use.',
                                       "Can't remove open logical volume", 'Device or resource busy']
-        self.s.remove('live-test')
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            self.s.remove('live-test')
         calls = [a for a, _, _ in self.fake.calls if a[0] == 'lvremove']
         self.assertEqual(len(calls), 4)
         self.assertEqual(len(self.sleeps), 3)
+        self.assertEqual(log.getvalue(), '')   # expected retries are quiet
+
+    def probes(self):
+        return {t['iqn'][len(w.IQN):]: (t.get('nop_interval'), t.get('nop_count'))
+                for t in self.fake.targets.values()}
+
+    def test_targets_probe_for_dead_initiators(self):
+        self.s.admin('new', self.q)   # the golden image being installed
+        self.assertEqual(set(self.probes()), {'golden-r1'})
+        self.s.admin('seal', self.q)
+        self.s.boot(self.q)           # a live copy
+        self.s.boot(self.other)       # an onboarding model
+        names = set(self.probes())
+        self.assertIn('live-' + self.q['mac'], names)
+        self.assertTrue(any(n.startswith('model-') for n in names))
+        self.assertEqual(set(self.probes().values()), {(w.NOP_INTERVAL, w.NOP_COUNT)})
+
+    def test_reconcile_adds_probes_to_existing_targets(self):
+        self.seal_initial()
+        self.s.boot(self.q)
+        live = 'live-' + self.q['mac']
+        tid = next(t for t, v in self.fake.targets.items() if v['iqn'] == w.IQN + live)
+        self.fake.targets[tid] = {'iqn': w.IQN + live, 'backing': '/dev/winlive/' + live}
+        self.service()
+        self.assertEqual(self.probes()[live], (w.NOP_INTERVAL, w.NOP_COUNT))
+
+    def test_delete_target_waits_for_dead_session(self):
+        self.s.admin('new', self.q)
+        tid = next(t for t, v in self.fake.targets.items() if v['iqn'] == w.IQN + 'golden-r1')
+        self.fake.active[tid] = 3
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            self.s.delete_target('golden-r1')
+        self.assertNotIn(w.IQN + 'golden-r1', self.s.targets())
+        self.assertEqual(self.sleeps, [1, 1, 1])
+        lines = log.getvalue().splitlines()   # one line when it starts waiting, one at the end
+        self.assertEqual(len(lines), 2)
+        self.assertIn('still has a session', lines[0])
+        self.assertEqual(lines[1], 'Deleted target golden-r1 after 3 s')
+
+    def test_delete_target_gives_up_after_the_probe_timeout(self):
+        self.s.admin('new', self.q)
+        tid = next(t for t, v in self.fake.targets.items() if v['iqn'] == w.IQN + 'golden-r1')
+        self.fake.active[tid] = 1000
+        with contextlib.redirect_stderr(io.StringIO()) as log, self.assertRaises(w.CommandError):
+            self.s.delete_target('golden-r1')
+        self.assertEqual(len(self.sleeps), w.NOP_INTERVAL * w.NOP_COUNT + 4)
+        self.assertEqual(log.getvalue().count('Command failed'), 1)   # only the last attempt
+
+    def test_delete_target_does_not_retry_other_errors(self):
+        self.s.admin('new', self.q)
+        run = self.fake.run
+        def refuse_delete(args, data=None, env=None):
+            if args[0] == 'tgtadm' and 'delete' in args:
+                raise w.CommandError(22, 'tgtadm: can\'t find the target')
+            return run(args, data, env)
+        self.fake.run = refuse_delete
+        with contextlib.redirect_stderr(io.StringIO()) as log, self.assertRaises(w.CommandError):
+            self.s.delete_target('golden-r1')
+        self.assertEqual(self.sleeps, [])
+        self.assertEqual(log.getvalue().count('Command failed'), 1)   # unexpected errors are logged
 
     def test_reconcile_preserves_targeted_live_and_activates_edit(self):
         self.seal_initial()
