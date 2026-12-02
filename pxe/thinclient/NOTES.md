@@ -68,7 +68,7 @@ Current system: ~1.4 GB with Wine and btrfs compression. Measure the new build a
 - Network: DHCP on eth0 (`/etc/network/interfaces`, `networking` in boot runlevel).
 - Power button -> clean shutdown via busybox acpid (`/etc/acpi/PWRF/00000080`); XFCE's own
   shutdown button cannot work without elogind/polkit.
-- Desktop shortcuts: portal (`PORTAL_URL`, default `http://lanparty.lan.party/`), ET: Legacy
+- Desktop shortcuts: portal (`PORTAL_URL`, default `http://lanparty/`), ET: Legacy
   (`ETL_DIR`, default `/usr/local/bin/et-legacy`). Windows games get theirs from Wine.
 - Wine without wine-mono / wine-gecko; prefix built on first X start (needs a display).
 - `gcompat` for glibc-built native games (ET: Legacy upstream tarball).
@@ -290,7 +290,7 @@ which is the same trust decision as the doas rule.
 - Headset microphone (USB and the front jack) - the VM cannot emulate one.
 - Multimedia keys on the actual keyboard (the panel volume plugin handles XF86Audio keys).
 - Boot time with the NIC present but no cable (the VM can only model "no NIC").
-- Portal: set `PORTAL_URL` if the tools are not at the site root of lanparty.lan.party.
+- Portal: set `PORTAL_URL` if the tools are not at the site root of lanparty.
 
 ## Measured: Secure Boot + MOK (VM, 2026-09-23/24)
 

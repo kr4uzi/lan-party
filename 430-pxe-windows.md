@@ -1,4 +1,5 @@
 <!-- requires: feature windows -->
+<!-- feature windows: Windows installs over PXE, with the driver library (windrv) -->
 # PXE: Windows
 
 One doc per Windows version: `431` (XP), `432` (7), `433` (10), `434` (11);
@@ -68,12 +69,27 @@ curl -fsS --max-time 5 'http://10.10.0.1/windrv/api.php?action=targets' | grep -
 if curl -s --max-time 5 http://10.10.0.1/windrv/ | grep -q '<?php'; then echo "windrv served as PHP source"; exit 1; fi
 ```
 
-The menu boots WinPE with wimboot, which needs three more files next to it. None of them
-can be made on Linux: `wimboot` (https://github.com/ipxe/wimboot/releases), `boot.sdi`
-(from the ADK: `Windows Preinstallation Environment\amd64\Media\Boot\boot.sdi`) and `BCD`
-(see "BCD" below).
+The menu boots WinPE with wimboot (https://github.com/ipxe/wimboot/releases), pinned to a
+release and checked against the SHA-256 GitHub lists for it. To update, change both and
+apply this doc again.
+```sh run
+ver=2.9.0
+sum=5f067ccdc4d084d5bf77b6c853bd0f8402dfc2b4cd1b103d358993ae97fae8e3
+if ! { [ -s /srv/pxe/win/wimboot ] && echo "$sum  /srv/pxe/win/wimboot" | sha256sum -c --status; }; then
+	t=$(mktemp)
+	wget -q -O "$t" "https://github.com/ipxe/wimboot/releases/download/v$ver/wimboot"
+	echo "$sum  $t" | sha256sum -c --quiet
+	mkdir -p /srv/pxe/win
+	install -m 0644 "$t" /srv/pxe/win/wimboot
+	rm "$t"
+fi
+```
+
+It needs two more files next to it, which cannot be made on Linux: `boot.sdi` (from the
+ADK: `Windows Preinstallation Environment\amd64\Media\Boot\boot.sdi`) and `BCD` (see "BCD"
+below).
 ```sh manual
-scp wimboot boot.sdi BCD 10.10.0.1:/srv/pxe/win/
+scp boot.sdi BCD 10.10.0.1:/srv/pxe/win/
 ```
 
 ```sh verify

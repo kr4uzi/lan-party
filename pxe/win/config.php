@@ -20,6 +20,8 @@ return [
         "api" => "http://127.0.0.1:8080",
         // TLS front end of the service (Apache ProxyPass); "" = plain HTTP only (with a warning)
         "https" => getenv("LANPARTY_PUBLIC_NAME") ? "https://" . getenv("LANPARTY_PUBLIC_NAME") . "/winlive" : "",
+        // no plain HTTP login at all, not even after the warning (SetEnv LANPARTY_WINLIVE_HTTPS_ONLY)
+        "https_only" => (bool) getenv("LANPARTY_WINLIVE_HTTPS_ONLY"),
     ] : null,
     "entries" => [
         "tiny11" => [

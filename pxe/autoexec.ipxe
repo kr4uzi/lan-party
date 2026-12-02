@@ -4,10 +4,12 @@ set base-url http://${next-server}/pxe
 # iPXE trusts public CAs (the Let's Encrypt certificate of 210-tls.md) through
 # cross-signed roots from ca.ipxe.org; this local mirror works offline
 set crosscert ${base-url}/crosscert
-set mt86p_ver 800
-iseq ${buildarch} x86_64 && set mt86p_arch x86_64 ||
-iseq ${buildarch} i386   && set mt86p_arch i586   ||
-iseq ${buildarch} arm64  && set mt86p_arch la64   ||
+# MemTest86+ 9.00 (410-pxe-tools.md downloads the version named here)
+set mt86p_ver 900
+iseq ${buildarch} x86_64  && set mt86p_arch x86_64 ||
+iseq ${buildarch} i386    && set mt86p_arch i586   ||
+iseq ${buildarch} arm64   && set mt86p_arch arm64  ||
+iseq ${buildarch} loong64 && set mt86p_arch la64   ||
 
 set nicidx:int32 0
 :nicloop
@@ -87,10 +89,27 @@ chain --autofree ${base-url}/tools/mt86p_${mt86p_ver}_${mt86p_arch}
 # memtest86+ reboots on exit, but for good measure we go back to start
 goto start
 
+# With Secure Boot on: Debian's shim from the same zip, then Debian's signed kernel
+# (Microsoft -> shim -> Debian), as for the thin client.
 :clonezilla
-kernel ${base-url}/tools/clonezilla/vmlinuz initrd=initrd.img boot=live config noswap nolocales edd=on nomodeset vga=788 nosplash noprompt fetch=${base-url}/tools/clonezilla/filesystem.squashfs
-initrd ${base-url}/tools/clonezilla/initrd.img
-boot
+imgfree
+iseq ${efi/SecureBoot} 01 && goto clonezilla_sb ||
+:clonezilla_boot
+kernel ${base-url}/tools/clonezilla/vmlinuz initrd=initrd.img boot=live config noswap nolocales edd=on nomodeset vga=788 nosplash noprompt fetch=${base-url}/tools/clonezilla/filesystem.squashfs || goto clonezilla_failed
+initrd ${base-url}/tools/clonezilla/initrd.img || goto clonezilla_failed
+boot || goto clonezilla_failed
+goto start
+
+:clonezilla_sb
+shim ${base-url}/tools/clonezilla/shimx64.efi || goto noshim
+goto clonezilla_boot
+
+:clonezilla_failed
+echo
+echo Could not start Clonezilla. Expected it in ${base-url}/tools/clonezilla/ -
+echo apply 410-pxe-tools.md with the clonezilla feature on the server.
+prompt Press any key to go back...
+goto start
 
 #
 # Windows
@@ -142,7 +161,7 @@ boot || goto thinclient_failed
 goto start
 
 :thinclient_sb
-shim ${base-url}/thinclient/shimx64.efi || goto thinclient_noshim
+shim ${base-url}/thinclient/shimx64.efi || goto noshim
 goto thinclient_boot
 
 :thinclient_failed
@@ -152,7 +171,7 @@ echo installer.img on the server - run pxe/thinclient/build.sh there.
 prompt Press any key to go back...
 goto start
 
-:thinclient_noshim
+:noshim
 echo
 echo This iPXE build has no shim support, so it cannot start a signed kernel while
 echo Secure Boot is on. Turn Secure Boot off in the firmware setup instead.

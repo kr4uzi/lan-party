@@ -1,4 +1,5 @@
 <!-- requires: feature win7 -->
+<!-- feature win7 needs windows: Windows 7 install -->
 # PXE: Windows 7
 
 Everything up to "On the server" is done on Windows.

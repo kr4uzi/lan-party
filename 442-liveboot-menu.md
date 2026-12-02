@@ -37,7 +37,7 @@ checks it against the DC.
      sends the URL's `user:password@` after a 401). Neither is in a URL, so
      neither is in an access log.
 4. `/login` checks the password with an LDAPS bind against the DC as the
-   user's UPN (`alice@<AD_DOMAIN>`; plain `alice` gets `@<AD_DOMAIN>` added;
+   user's UPN (`alice@<WIN_LIVEBOOT_AD_DOMAIN>`; plain `alice` gets `@<WIN_LIVEBOOT_AD_DOMAIN>` added;
    `LANPARTY\alice` and any other suffix are refused), reading the
    user's groups in the same request: `winlive-users` may boot,
    `winlive-admins` may also manage the golden image. The answer is an iPXE menu for that user (below). Its items
@@ -96,7 +96,8 @@ Next to the PXE server (`400-pxe.md`, and the Windows install of `430-pxe-window
 `ldap-utils` for the login, and the thin pool of `441-liveboot-storage.md`.
 
 Uses from `/etc/lanparty/env`: `PUBLIC_NAME` (`210-tls.md`) for the HTTPS login; without
-it the login goes over plain HTTP only, after a warning.
+it the login goes over plain HTTP only, after a warning. `WIN_LIVEBOOT_HTTPS_ONLY` (below)
+drops the plain HTTP login altogether.
 
 ```sh run
 # the boot service and its files under /srv/winlive/http
@@ -133,13 +134,37 @@ Environment=WINLIVE_WINDRV_HTTP=http://10.10.0.1/windrv
 Environment=WINLIVE_HTTPS_URL=https://${PUBLIC_NAME}/winlive
 ```
 
+With `WIN_LIVEBOOT_HTTPS_ONLY=yes` the password never goes over plain HTTP: the Windows menu
+offers no "log in anyway" (BIOS clients, which have no HTTPS, cannot log in at all), and the
+service refuses a plain HTTP login. It needs `PUBLIC_NAME` with a certificate that is still
+valid on the party's day; once it has expired, nobody can log in.
+`/etc/systemd/system/winlive-boot.service.d/https-only.conf`
+```ini file=/etc/systemd/system/winlive-boot.service.d/https-only.conf if=WIN_LIVEBOOT_HTTPS_ONLY
+[Service]
+Environment=WINLIVE_HTTP_LOGIN=0
+```
+
+`/etc/apache2/conf-available/lanparty-liveboot-https-only.conf`
+```apache file=/etc/apache2/conf-available/lanparty-liveboot-https-only.conf if=WIN_LIVEBOOT_HTTPS_ONLY
+# the Windows menu has no plain HTTP login (pxe/win/config.php)
+<Directory "/srv/pxe/win">
+    SetEnv LANPARTY_WINLIVE_HTTPS_ONLY 1
+</Directory>
+```
+
+```sh run if=!WIN_LIVEBOOT_HTTPS_ONLY
+# switched off (again): the plain HTTP login is back
+a2disconf -q lanparty-liveboot-https-only 2>/dev/null || true
+rm -f /etc/systemd/system/winlive-boot.service.d/https-only.conf \
+	/etc/apache2/conf-available/lanparty-liveboot-https-only.conf
+```
+
 The other settings, with their defaults, are in the service's `README.md`. Those that change
 what users get:
 
 | variable | default | |
 | --- | --- | --- |
 | `WINLIVE_REQUIRE_LOGIN` | `1` | `/boot.ipxe` only after a login |
-| `WINLIVE_HTTP_LOGIN` | `1` | `0` refuses logins over plain HTTP |
 | `WINLIVE_USER_GROUP` | `winlive-users` | may boot; empty = every account of the directory |
 | `WINLIVE_ADMIN_GROUP` | `winlive-admins` | may also manage the golden image |
 | `WINLIVE_PERSISTENT` | `0` | `1` offers persistent user branches |
@@ -187,6 +212,9 @@ looks for `LANPARTY_WINLIVE` in Apache's environment.
 
 ```sh run
 a2enconf lanparty-liveboot
+if [ -f /etc/apache2/conf-available/lanparty-liveboot-https-only.conf ]; then
+	a2enconf lanparty-liveboot-https-only
+fi
 apache2ctl configtest
 systemctl reload apache2
 ```
@@ -235,7 +263,7 @@ systemctl reload apache2
 
 The service counts a login as HTTPS when it comes from 127.0.0.1 with
 `X-Forwarded-Proto: https`; anything else is plain HTTP (a warning line in
-its menu, and refused with `WINLIVE_HTTP_LOGIN=0`). Apache passes the POST
+its menu, and refused with `WIN_LIVEBOOT_HTTPS_ONLY`). Apache passes the POST
 body and the `Authorization` header through and logs neither.
 
 `PUBLIC_NAME` must resolve to the server for iPXE too (`210-tls.md`), and the client's
@@ -249,6 +277,18 @@ curl -fsS --max-time 5 "https://$PUBLIC_NAME/winlive/resume?mac=00-00-00-00-00-0
 	{ echo "https://$PUBLIC_NAME/winlive/ does not reach the boot service"; exit 1; }
 curl -gfsS --max-time 10 "http://10.10.0.1/pxe/win/menu.php?arch=x86_64&platform=efi&boot=00-11-22-33-44-55&nics[0][mac]=00-11-22-33-44-55&nics[0][ven]=8086&nics[0][dev]=100e&nics[0][busloc]=0x300" |
 	grep -qF "https://$PUBLIC_NAME/winlive/" || { echo "the Windows menu does not send the login to https://$PUBLIC_NAME/winlive/"; exit 1; }
+```
+
+```sh verify if=WIN_LIVEBOOT_HTTPS_ONLY
+# HTTPS only: it works for the party's days, and nothing takes a password over plain HTTP
+[ -n "${PUBLIC_NAME:-}" ] || { echo "WIN_LIVEBOOT_HTTPS_ONLY needs PUBLIC_NAME (210-tls.md)"; exit 1; }
+openssl x509 -checkend 604800 -noout -in "/etc/letsencrypt/live/$PUBLIC_NAME/fullchain.pem" >/dev/null ||
+	{ echo "the certificate for $PUBLIC_NAME expires within 7 days: with HTTPS only, nobody could log in"; exit 1; }
+curl -fsS --max-time 5 -d user=nobody -d pass=nothing "http://10.10.0.1:8080/login?mac=00-00-00-00-00-00" |
+	grep -q 'Plain HTTP login disabled' || { echo "the boot service still takes logins over plain HTTP"; exit 1; }
+curl -gfsS --max-time 10 "http://10.10.0.1/pxe/win/menu.php?arch=x86_64&platform=efi&boot=00-11-22-33-44-55&nics[0][mac]=00-11-22-33-44-55&nics[0][ven]=8086&nics[0][dev]=100e&nics[0][busloc]=0x300" |
+	grep -q 'log in anyway' && { echo "the Windows menu still offers the plain HTTP login"; exit 1; }
+exit 0
 ```
 
 ### Cross-signed roots (offline)
@@ -305,6 +345,11 @@ done
   holding the key of `PUBLIC_NAME`'s certificate. The boot chain itself (DHCP, TFTP, menu)
   stays plain, so a rogue DHCP server could show its own login form. Closing
   that needs an iPXE with an embedded script, signed for Secure Boot.
+- **Why only the login goes over HTTPS:** it is the only part with a secret. The Windows
+  disk itself is iSCSI, plain TCP, and neither iPXE's nor Windows' boot initiator can
+  encrypt it; DHCP and TFTP stay plain as well. Fetching wimboot and the onboarding WinPE
+  over HTTPS would add little and costs: iPXE's TLS is markedly slower for a WIM of
+  hundreds of MB, and every boot would depend on the certificate (and the client's clock).
 - **`/resume` trusts the MAC**: whoever presents the MAC of the machine an
   admin unsealed the golden image on boots it read-write, without a login,
   until it is sealed.

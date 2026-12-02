@@ -1,4 +1,5 @@
 <!-- requires: feature thinclient -->
+<!-- feature thinclient: Alpine + Wine thin client installer over PXE -->
 # Thin client installer
 
 Minimal Linux Installation with Wine to be able to run games - targeted for an Igel M350C with only 8GB MMC Storage.

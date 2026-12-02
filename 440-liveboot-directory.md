@@ -1,4 +1,5 @@
 <!-- requires: feature liveboot -->
+<!-- feature liveboot needs windows: Windows live boot over iSCSI, login against a Samba AD -->
 # Directory: Samba AD DC for the Windows Live login
 
 > **Tested on the test VM, not on a real server yet** (2026-12-01): this doc applied with
@@ -14,18 +15,18 @@ in to it, and its own accounts cannot log in to the boot menu.
 Uses from `/etc/lanparty/env`:
 
 ```sh
-AD_DOMAIN=ad.lan.example.com          # the domain's DNS name, under a domain you own
-AD_ADMIN_PASSWORD=                    # the domain's Administrator; Samba wants upper and
-                                      # lower case, digits or symbols, 8 characters or more
+WIN_LIVEBOOT_AD_DOMAIN=ad.lan.example.com    # the domain's DNS name, under a domain you own
+WIN_LIVEBOOT_AD_ADMIN_PASSWORD=              # the domain's Administrator; Samba wants upper and
+                                             # lower case, digits or symbols, 8 characters or more
 ```
 
 ## Layout
 
 | | |
 | --- | --- |
-| realm | `AD_DOMAIN` in capitals (`AD.LAN.EXAMPLE.COM`), NetBIOS name `LANPARTY` |
-| DC | systemd-nspawn container `dc` on the party server, address `10.10.0.2`, name `dc.<AD_DOMAIN>` |
-| login names | `alice`, or `alice@<AD_DOMAIN>` |
+| realm | `WIN_LIVEBOOT_AD_DOMAIN` in capitals (`AD.LAN.EXAMPLE.COM`), NetBIOS name `LANPARTY` |
+| DC | systemd-nspawn container `dc` on the party server, address `10.10.0.2`, name `dc.<WIN_LIVEBOOT_AD_DOMAIN>` |
+| login names | `alice`, or `alice@<WIN_LIVEBOOT_AD_DOMAIN>` |
 | host | not joined; the boot service checks logins with an LDAPS bind against the DC |
 | groups | `winlive-users` (may live-boot), `winlive-admins` (may also manage the golden image) |
 
@@ -116,7 +117,7 @@ dc
 `/var/lib/machines/dc/etc/hosts`
 ```ini file=/var/lib/machines/dc/etc/hosts
 127.0.0.1 localhost
-10.10.0.2 dc.${AD_DOMAIN} dc
+10.10.0.2 dc.${WIN_LIVEBOOT_AD_DOMAIN} dc
 ```
 
 ```sh run
@@ -173,14 +174,15 @@ systemctl restart nftables
 
 ### DNS
 
-The DC is authoritative for `AD_DOMAIN`; dnsmasq (`140-dns-dhcp.md`) forwards that zone to
-it. The boot service needs it too: it connects to `ldaps://dc.<AD_DOMAIN>`, the name the
-DC's TLS certificate is issued to. The DC forwards everything else back to dnsmasq
+The DC is authoritative for `WIN_LIVEBOOT_AD_DOMAIN`; dnsmasq (`140-dns-dhcp.md`) forwards
+that zone to it (the more specific `server=` wins over the LAN domain's `local=`). The boot
+service needs it too: it connects to `ldaps://dc.<WIN_LIVEBOOT_AD_DOMAIN>`, the name the DC's
+TLS certificate is issued to. The DC forwards everything else back to dnsmasq
 (`dns forwarder` below).
 
 `/etc/dnsmasq.d/winlive-dc.conf`
 ```ini file=/etc/dnsmasq.d/winlive-dc.conf
-server=/${AD_DOMAIN}/10.10.0.2
+server=/${WIN_LIVEBOOT_AD_DOMAIN}/10.10.0.2
 ```
 
 ```sh run
@@ -204,8 +206,8 @@ for _ in $(seq 60); do
 done
 if [ ! -e $R/var/lib/samba/private/sam.ldb ]; then
 	systemd-run -M dc -q -P --wait \
-		--setenv=REALM="$(echo "$AD_DOMAIN" | tr '[:lower:]' '[:upper:]')" \
-		--setenv=DOMAIN="$AD_DOMAIN" --setenv=ADMINPASS="$AD_ADMIN_PASSWORD" sh -ec '
+		--setenv=REALM="$(echo "$WIN_LIVEBOOT_AD_DOMAIN" | tr '[:lower:]' '[:upper:]')" \
+		--setenv=DOMAIN="$WIN_LIVEBOOT_AD_DOMAIN" --setenv=ADMINPASS="$WIN_LIVEBOOT_AD_ADMIN_PASSWORD" sh -ec '
 		rm -f /etc/samba/smb.conf /etc/krb5.conf
 		samba-tool domain provision --realm="$REALM" --domain=LANPARTY --server-role=dc \
 			--dns-backend=SAMBA_INTERNAL --use-rfc2307 --host-ip=10.10.0.2 \
@@ -242,7 +244,7 @@ systemd-run -M dc -q -P --wait samba-tool domain passwordsettings set \
 ## Boot service
 
 No domain join: the boot service (`winlive-boot.py`) checks a login itself,
-with one `ldapsearch` (`ldap-utils`): a simple bind as `alice@<AD_DOMAIN>` over
+with one `ldapsearch` (`ldap-utils`): a simple bind as `alice@<WIN_LIVEBOOT_AD_DOMAIN>` over
 LDAPS (Samba refuses simple binds without TLS) that also reads the user's
 `memberOf`. The DC's TLS certificate is self-signed by Samba's own CA, which Samba creates
 when it first starts; the service pins that CA.
@@ -259,9 +261,9 @@ install -m 0644 /var/lib/machines/dc/var/lib/samba/private/tls/ca.pem /etc/lanpa
 `/etc/systemd/system/winlive-boot.service.d/directory.conf`
 ```ini file=/etc/systemd/system/winlive-boot.service.d/directory.conf
 [Service]
-Environment=WINLIVE_LDAP_URI=ldaps://dc.${AD_DOMAIN}
+Environment=WINLIVE_LDAP_URI=ldaps://dc.${WIN_LIVEBOOT_AD_DOMAIN}
 Environment=WINLIVE_LDAP_CA=/etc/lanparty/dc-ca.pem
-Environment=WINLIVE_UPN_SUFFIX=${AD_DOMAIN}
+Environment=WINLIVE_UPN_SUFFIX=${WIN_LIVEBOOT_AD_DOMAIN}
 ```
 
 The search base is the domain's own (`DC=ad,DC=lan,DC=example,DC=com`); the service derives
@@ -277,9 +279,9 @@ systemctl try-restart winlive-boot
 # the DC runs, starts with the host, resolves through dnsmasq and answers LDAPS with its CA
 systemctl is-enabled --quiet systemd-nspawn@dc || { echo "the DC container does not start with the host"; exit 1; }
 [ "$(machinectl show dc -p State --value 2>/dev/null)" = running ] || { echo "the DC container is not running"; exit 1; }
-getent hosts "dc.$AD_DOMAIN" | grep -q '^10\.10\.0\.2 ' || { echo "dc.$AD_DOMAIN does not resolve to 10.10.0.2"; exit 1; }
-LDAPTLS_CACERT=/etc/lanparty/dc-ca.pem ldapsearch -LLL -o nettimeout=5 -H "ldaps://dc.$AD_DOMAIN" -x -s base -b '' defaultNamingContext |
-	grep -qi '^defaultNamingContext: DC=' || { echo "no LDAPS answer from dc.$AD_DOMAIN with /etc/lanparty/dc-ca.pem"; exit 1; }
+getent hosts "dc.$WIN_LIVEBOOT_AD_DOMAIN" | grep -q '^10\.10\.0\.2 ' || { echo "dc.$WIN_LIVEBOOT_AD_DOMAIN does not resolve to 10.10.0.2"; exit 1; }
+LDAPTLS_CACERT=/etc/lanparty/dc-ca.pem ldapsearch -LLL -o nettimeout=5 -H "ldaps://dc.$WIN_LIVEBOOT_AD_DOMAIN" -x -s base -b '' defaultNamingContext |
+	grep -qi '^defaultNamingContext: DC=' || { echo "no LDAPS answer from dc.$WIN_LIVEBOOT_AD_DOMAIN with /etc/lanparty/dc-ca.pem"; exit 1; }
 for group in winlive-users winlive-admins; do
 	systemd-run -M dc -q -P --wait samba-tool group show "$group" >/dev/null 2>&1 || { echo "no group $group"; exit 1; }
 done
@@ -349,7 +351,7 @@ machinectl shell dc /usr/bin/samba-tool group addmembers winlive-users alice
 machinectl shell dc /usr/bin/samba-tool group addmembers winlive-admins alice
 ```
 
-The boot service accepts only `alice` or `alice@<AD_DOMAIN>`: `LANPARTY\alice` and any other
+The boot service accepts only `alice` or `alice@<WIN_LIVEBOOT_AD_DOMAIN>`: `LANPARTY\alice` and any other
 suffix are refused (both would work against AD itself).
 
 Tested on the bench (2026-10-11, with an extra UPN suffix that is gone since): a user logs

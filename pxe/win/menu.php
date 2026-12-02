@@ -167,9 +167,15 @@ exit
 <?php if ($live):
     $http = $config["winlive"]["http"];
     $https = $config["winlive"]["https"] ?? "";
+    $httpsOnly = $config["winlive"]["https_only"] ?? false;
     $basic = fn($url) => str_replace("://", "://\${username:uristring}:\${password:uristring}@", $url);
 ?>
 :win_live
+<?php if ($httpsOnly): ?>
+# HTTPS only: say so before asking for a password that cannot be sent
+<?= $https ? "iseq \${platform} pcbios && goto win_live_http ||" : "goto win_live_http" ?>
+
+<?php endif; ?>
 login || exit
 set wl-q mac=${mac:hexhyp}&nic=${pci/${busloc}.0x00.2}:${pci/${busloc}.0x02.2}&busloc=${busloc}
 # POST form (not in any URL or access log) if this build has the params
@@ -191,6 +197,17 @@ echo Secure login to <?= parse_url($https, PHP_URL_HOST) ?> failed (see the erro
 <?php endif; ?>
 :win_live_http
 echo
+<?php if ($httpsOnly): ?>
+# the password never goes over plain HTTP, so there is nothing to fall back to
+echo This server takes the login over HTTPS only.
+<?php if ($https): ?>
+iseq ${platform} pcbios && echo BIOS builds of iPXE have no HTTPS, boot this machine in UEFI mode. ||
+<?php else: ?>
+echo It has no HTTPS set up (PUBLIC_NAME, 210-tls.md).
+<?php endif; ?>
+prompt Press any key to go back... ||
+exit
+<?php else: ?>
 echo Logging in over plain HTTP sends the password UNENCRYPTED over the network.
 prompt --key y Press y to log in anyway, any other key to cancel... || exit
 iseq ${wl-post} 1 && goto win_live_http_post ||
@@ -200,6 +217,7 @@ exit
 params --delete && params && param user ${username} && param pass ${password} ||
 chain --autofree <?= $http ?>/login?${wl-q}##params ||
 exit
+<?php endif; ?>
 
 <?php endif; ?>
 <?php
