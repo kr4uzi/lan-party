@@ -8,7 +8,7 @@ require_once __DIR__ . '/lib/auth.php';
 require_once __DIR__ . '/lib/slots.php';
 
 $user = current_user();
-if (!$user) {
+if (!$user || missing_steps($user)) {   // registering is finished on index.php first
     http_response_code(401);
     exit;
 }

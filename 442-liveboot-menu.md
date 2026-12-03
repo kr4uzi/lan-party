@@ -293,28 +293,10 @@ exit 0
 
 ### Cross-signed roots (offline)
 
-Official iPXE builds trust only the iPXE root CA. Public CAs (Let's Encrypt's
-ISRG Root X1/X2, `c92eb62f.der` / `5027e795.der`) are reached through
-cross-signed certificates that iPXE fetches from
-`http://ca.ipxe.org/auto/<crc32 of issuer>.der` while validating.
-`autoexec.ipxe` points the `crosscert` setting at a local mirror, so this
-works at an offline party. The files are signed by the iPXE root CA, so plain HTTP is
-fine. ca.ipxe.org re-issues them, so apply this doc again before each party while online;
-offline the copy from last time stays.
-
-```sh run if=PUBLIC_NAME
-# mirror ca.ipxe.org's cross-signed certificates (needs internet; keeps the old copy without)
-install -d /srv/pxe/crosscert
-wget -q -r -l1 -nd -np -N -A '*.der' -P /srv/pxe/crosscert http://ca.ipxe.org/auto/ ||
-	echo "ca.ipxe.org not reachable -- keeping the certificates from last time"
-```
-
-```sh verify if=PUBLIC_NAME
-# the mirror has Let's Encrypt's roots
-for f in c92eb62f.der 5027e795.der; do
-	[ -s "/srv/pxe/crosscert/$f" ] || { echo "missing /srv/pxe/crosscert/$f"; exit 1; }
-done
-```
+Official iPXE builds trust only the iPXE root CA. They reach Let's Encrypt's
+roots through cross-signed certificates, from a copy on the server that
+`400-pxe.md` ("Certificates for HTTPS") keeps; apply it again before each
+party. Without that copy the HTTPS login fails and the menu offers plain HTTP.
 
 ## iPXE details
 

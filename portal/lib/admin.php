@@ -3,6 +3,10 @@
 //   php lib/admin.php create-admin <name>
 //   php lib/admin.php passwd <name>
 //   php lib/admin.php list
+//   php lib/admin.php delete <name>   a user, with their devices; frees their seat
+//   php lib/admin.php internet   the WAN mode, then the MACs that are through
+//   php lib/admin.php firewall   brings the firewall to that list (lanparty-captive-ctl),
+//                                whatever it has now; as www-data, for sudo
 
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
@@ -10,6 +14,7 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/captive.php';
 
 function prompt_password(): string
 {
@@ -56,13 +61,47 @@ switch ($cmd) {
         echo "password set for $name\n";
         break;
 
+    case 'delete':   // e.g. accounts someone registered only to take seats
+        if ($name === '') {
+            fwrite(STDERR, "usage: php lib/admin.php delete <name>\n");
+            exit(1);
+        }
+        $n = q('DELETE FROM users WHERE name = ? AND is_admin = 0', [$name])->rowCount();
+        if ($n) {
+            bump_revision();             // their seat is free on every open board
+            internet_sync_if_changed();  // and their devices are off the internet
+        }
+        echo $n ? "deleted $name\n" : "no such user (admins are not deleted)\n";
+        break;
+
     case 'list':
         foreach (all('SELECT id, name, is_admin FROM users ORDER BY id') as $u) {
             printf("%3d  %-20s %s\n", $u['id'], $u['name'], $u['is_admin'] ? 'admin' : '');
         }
         break;
 
+    case 'internet':
+        [$mode, $macs] = internet_state();
+        echo $mode, "\n";
+        foreach ($macs as $mac) {
+            echo $mac, "\n";
+        }
+        break;
+
+    case 'firewall':
+        if (internet_ctl() === '') {
+            fwrite(STDERR, "no lanparty-captive-ctl (230-captive-portal.md)\n");
+            exit(1);
+        }
+        if (!internet_sync_if_changed(true)) {
+            fwrite(STDERR, "the firewall could not be changed: see the log above\n");
+            exit(1);
+        }
+        [$closed, $macs] = internet_firewall();
+        echo ($closed ? 'closed' : 'open'), ', ', count($macs), " devices through\n";
+        break;
+
     default:
-        fwrite(STDERR, "commands: create-admin <name> | create-user <name> | passwd <name> | list\n");
+        fwrite(STDERR, "commands: create-admin <name> | create-user <name> | passwd <name> | list | delete <name> | internet | firewall\n");
         exit(1);
 }
