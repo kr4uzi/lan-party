@@ -10,7 +10,7 @@ Uses nothing from `/etc/lanparty/env`.
 cd portal
 # 1. the app (data/ is created once and never overwritten: it holds the database)
 install -d -o root -g root /srv/portal
-cp -r index.php api.php events.php plan.php lib assets /srv/portal/
+cp -r index.php api.php events.php plan.php captive.php login.php lib assets /srv/portal/
 install -d /srv/portal/data
 cp data/.htaccess /srv/portal/data/
 

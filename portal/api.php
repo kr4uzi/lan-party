@@ -10,6 +10,8 @@ header('Cache-Control: no-store');
 
 function out(array $data, int $code = 200): never
 {
+    // before the answer leaves: a phone that has just registered checks again at once
+    internet_sync_if_changed();
     http_response_code($code);
     echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
@@ -42,11 +44,43 @@ if ($do === 'login') {
     if (!$post) {
         fail('POST required', 405);
     }
-    $u = login((string) ($body['name'] ?? ''), (string) ($body['pass'] ?? ''));
+    // side_door: login.php, this browser only; else this device becomes theirs
+    $u = login((string) ($body['name'] ?? ''), (string) ($body['pass'] ?? ''),
+               !empty($body['side_door']));
     if (!$u) {
         fail('wrong name or password', 401);
     }
     out(['ok' => true, 'name' => $u['name'], 'admin' => (int) $u['is_admin'] === 1]);
+}
+
+if ($do === 'register') {
+    if (!$post) {
+        fail('POST required', 405);
+    }
+    // One person per device: this browser's, and the MAC's (register(), under the lock)
+    if ($user) {
+        fail("you are registered already, as {$user['name']}", 409);
+    }
+    if (empty($body['agree'])) {
+        fail('accept the rules first');
+    }
+    $u = register((string) ($body['name'] ?? ''), (string) ($body['pass'] ?? ''),
+                  (int) ($body['seat'] ?? 0));
+    if (is_string($u)) {
+        fail($u);
+    }
+    out(['ok' => true, 'name' => $u['name']]);
+}
+
+if ($do === 'join') {
+    if (!$post) {
+        fail('POST required', 405);
+    }
+    $u = join_with_code((string) ($body['code'] ?? ''));
+    if (!$u) {
+        fail('unknown or expired code: get the current one on your other device', 401);
+    }
+    out(['ok' => true, 'name' => $u['name']]);
 }
 
 if (!$user) {
@@ -56,6 +90,40 @@ if (!$user) {
 if ($do === 'logout') {
     logout();
     out(['ok' => true]);
+}
+
+// Signed in, but not finished registering (an account from before, or one the admin made):
+// the seat and the rules, then everything else
+if ($do === 'finish') {
+    if (!$post) {
+        fail('POST required', 405);
+    }
+    $todo = missing_steps($user);
+    if (in_array('rules', $todo, true) && empty($body['agree'])) {
+        fail('accept the rules first');
+    }
+    if (in_array('seat', $todo, true) && !take_seat((int) $user['id'], (int) ($body['seat'] ?? 0))) {
+        fail('pick a free seat');
+    }
+    if (in_array('rules', $todo, true)) {
+        agree((int) $user['id']);
+    }
+    if ((int) $user['side_door'] === 0) {
+        // finishing here is an explicit sign-in on this device: it goes through. (A cookie
+        // from before the captive portal has no MAC recorded for it yet.)
+        signed_in($user);
+    }
+    out(['ok' => true]);
+}
+if (missing_steps($user)) {
+    fail('finish registering first (seat, rules)', 403);
+}
+
+if ($do === 'joincode') {
+    if (is_admin($user)) {
+        fail('admins sign in with their password: no join code', 403);   // join_lookup()
+    }
+    out(['ok' => true, 'code' => join_code((int) $user['id'])]);
 }
 
 if ($do === 'state') {
@@ -155,6 +223,36 @@ switch ($do) {
         q('INSERT INTO users (name, pass_hash, is_admin) VALUES (?, ?, 0)',
           [$n, password_hash($p, PASSWORD_DEFAULT)]);
         out(['ok' => true, 'id' => (int) db()->lastInsertId()]);
+
+    case 'devices':
+        out(['ok' => true, 'wan' => wan_mode(), 'devices' => devices_list(),
+             'firewall' => internet_firewall() !== null,   // false: "internet" is only the plan
+             'users' => all('SELECT id, name FROM users ORDER BY name COLLATE NOCASE')]);
+
+    case 'device.set':
+        if (!device_set((string) ($body['mac'] ?? ''), (int) ($body['user_id'] ?? 0),
+                        (string) ($body['label'] ?? ''), !empty($body['unlocked']))) {
+            fail('needs a MAC (aa:bb:cc:dd:ee:ff) and a person');
+        }
+        out(['ok' => true]);
+
+    case 'device.remove':
+        device_remove((string) ($body['mac'] ?? ''));
+        out(['ok' => true]);
+
+    case 'wan.set':
+        if (!wan_set((string) ($body['mode'] ?? ''))) {
+            fail('unknown mode');
+        }
+        out(['ok' => true]);
+
+    case 'rules.set':
+        $text = trim((string) ($body['rules'] ?? ''));
+        if ($text === '') {
+            fail('the rules cannot be empty');
+        }
+        rules_set(mb_substr($text, 0, 4000));
+        out(['ok' => true]);
 }
 
 fail('unknown action: ' . $do, 404);

@@ -1,14 +1,9 @@
 <?php
 // Serves the uploaded floor plan, which lives in PORTAL_DATA outside the served tree
-// alongside the database. Nothing there is reachable by URL, by design.
+// alongside the database. Nothing there is reachable by URL, by design. No sign-in
+// needed: whoever registers picks their seat on it.
 
 require_once __DIR__ . '/lib/db.php';
-require_once __DIR__ . '/lib/auth.php';
-
-if (!current_user()) {
-    http_response_code(401);
-    exit;
-}
 
 $row  = one('SELECT image_path FROM board WHERE id = 1');
 $name = $row['image_path'] ?? '';
