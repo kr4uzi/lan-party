@@ -1,7 +1,7 @@
 #!ipxe
 
 set base-url http://${next-server}/pxe
-# iPXE trusts public CAs (lan.krauzi.de's Let's Encrypt certificate) through
+# iPXE trusts public CAs (the Let's Encrypt certificate of 210-tls.md) through
 # cross-signed roots from ca.ipxe.org; this local mirror works offline
 set crosscert ${base-url}/crosscert
 # MemTest86+ 9.00 (410-pxe-tools.md downloads the version named here)

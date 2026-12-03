@@ -143,6 +143,83 @@ async function uploadPlan(e) {
     return false;
 }
 
+// ---------------------------------------------- Windows Live accounts (admin)
+// The live boot's accounts in the party's AD; not the portal's users (lib/directory.php).
+async function liveLoad() {
+    const j = await api('live.list', {});
+    const table = $('livelist');
+    table.textContent = '';
+    if (!j.ok) { alert(j.error || 'could not list the accounts'); return; }
+    const head = document.createElement('tr');
+    for (const text of ['name', 'boot', 'admin', '']) {
+        const th = document.createElement('th');
+        th.textContent = text;
+        head.append(th);
+    }
+    table.append(head);
+    for (const u of j.users) {
+        const tr = document.createElement('tr');
+        const name = document.createElement('td');
+        name.textContent = u.name;
+        tr.append(name);
+        for (const key of ['user', 'admin']) {           // member of winlive-users / -admins
+            const td = document.createElement('td');
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = u[key];
+            box.onchange = () => liveEdit(u.name, { [key]: box.checked });
+            td.append(box);
+            tr.append(td);
+        }
+        const actions = document.createElement('td');
+        const pw = document.createElement('button');
+        pw.textContent = 'password';
+        pw.onclick = () => {
+            const box = document.createElement('input');
+            box.type = 'password';
+            box.placeholder = 'new password';
+            box.size = 10;
+            const set = document.createElement('button');
+            set.textContent = 'set';
+            set.onclick = () => { if (box.value) liveEdit(u.name, { password: box.value }); };
+            actions.replaceChildren(box, set);
+            box.focus();
+        };
+        const del = document.createElement('button');
+        del.textContent = 'delete';
+        del.onclick = async () => {
+            if (!confirm('Delete the Windows Live account ' + u.name + '?')) return;
+            const r = await api('live.delete', { name: u.name });
+            if (!r.ok) alert(r.error || 'could not delete ' + u.name);
+            liveLoad();
+        };
+        actions.append(pw, del);
+        tr.append(actions);
+        table.append(tr);
+    }
+}
+
+async function liveEdit(name, change) {
+    const j = await api('live.edit', Object.assign({ name: name }, change));
+    if (!j.ok) alert(j.error || 'could not change ' + name);
+    else if (change.password) alert('password changed for ' + name);
+    liveLoad();
+}
+
+async function liveCreate(e) {
+    e.preventDefault();
+    const f = e.target.elements;
+    const j = await api('live.create', {
+        name: f['name'].value.trim().toLowerCase(),
+        password: f['pass'].value,
+        admin: f['admin'].checked,
+    });
+    if (!j.ok) { alert(j.error || 'could not add the account'); return false; }
+    e.target.reset();
+    liveLoad();
+    return false;
+}
+
 async function setWan(mode) {
     const j = await api('wan.set', { mode });
     if (!j.ok) alert(j.error || 'not saved');

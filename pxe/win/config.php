@@ -10,16 +10,19 @@ return [
         // URL of the windrv API used by menu.php and startnet.php on this server
         "api" => "http://127.0.0.1/windrv/api.php"
     ],
-    // winlive boot service (442-liveboot-menu.md): uncomment once it runs, to show the live boot entry
-    // "winlive" => [
-    //     // URL used by iPXE
-    //     "http" => "http://\${next-server}:8080",
-    //     // URL used by menu.php on this server
-    //     "api" => "http://127.0.0.1:8080",
-    //     // TLS front end of the service (Apache ProxyPass, 442-liveboot-menu.md):
-    //     // the login tries it first; "" = plain HTTP only (with a warning)
-    //     "https" => "https://lan.krauzi.de/winlive"
-    // ],
+    // winlive boot service (442-liveboot-menu.md): the live boot entry shows once that doc has
+    // set it up (Apache's SetEnv LANPARTY_WINLIVE); the login tries HTTPS through the server's
+    // public name first (210-tls.md: LANPARTY_PUBLIC_NAME), without one plain HTTP only
+    "winlive" => getenv("LANPARTY_WINLIVE") ? [
+        // URL used by iPXE
+        "http" => "http://\${next-server}:8080",
+        // URL used by menu.php on this server
+        "api" => "http://127.0.0.1:8080",
+        // TLS front end of the service (Apache ProxyPass); "" = plain HTTP only (with a warning)
+        "https" => getenv("LANPARTY_PUBLIC_NAME") ? "https://" . getenv("LANPARTY_PUBLIC_NAME") . "/winlive" : "",
+        // no plain HTTP login at all, not even after the warning (SetEnv LANPARTY_WINLIVE_HTTPS_ONLY)
+        "https_only" => (bool) getenv("LANPARTY_WINLIVE_HTTPS_ONLY"),
+    ] : null,
     "entries" => [
         "tiny11" => [
             "boot" => "win11/boot.wim",

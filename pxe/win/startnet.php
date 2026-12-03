@@ -29,6 +29,10 @@ if (!empty($unattend)) {
   $unattend = str_replace('/', '\\', $unattend);
 }
 
+// liveboot (442-liveboot-menu.md): the target is an iSCSI disk from iPXE's iBFT, which
+// Windows connects only after wpeinit has started the network; Setup must wait for it
+$waitDisk = ($_GET['wait-disk'] ?? '') === '1';
+
 // parse query string where params can appear multiple times
 $queryString = $_SERVER['QUERY_STRING'] ?? '';
 $pairs = array_filter(explode('&', $queryString));
@@ -92,6 +96,22 @@ GOTO :MOUNTSMB
 
 :INSTALL
 echo.
+<?php if ($waitDisk): ?>
+set /p="Waiting for the disk ..." <nul
+echo list disk> X:\ipxe-disks.txt
+set /a tries=0
+
+:WAITDISK
+diskpart /s X:\ipxe-disks.txt | find "Disk 0" >nul && GOTO :DISKFOUND
+set /a tries+=1
+if %tries% geq 24 GOTO :NODISK
+set /p="." <nul
+ping 127.0.0.1 -n 6 >nul
+GOTO :WAITDISK
+
+:DISKFOUND
+echo.
+<?php endif; ?>
 echo Starting setup ...
 
 <?php
@@ -140,6 +160,19 @@ pause
 cmd.exe
 GOTO :CLEANUP
 
+<?php if ($waitDisk): ?>
+:NODISK
+echo.
+echo [!]
+echo [!] ERROR: No disk after 2 minutes
+echo [!]
+echo [!] The iSCSI disk from iPXE did not appear (see 442-liveboot-menu.md).
+echo [!] Enter EXIT to unmount the network drive and reboot
+echo [!]
+cmd.exe
+GOTO :CLEANUP
+
+<?php endif; ?>
 :NETWORKERROR
 echo [!]
 echo [!] ERROR: No Network Connection

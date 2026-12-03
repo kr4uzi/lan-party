@@ -74,6 +74,17 @@ PUBLIC_NAME=lan.example.com
 #SHARE_HOST=                                      # empty: the DHCP default gateway
 #ROOT_PW=                                         # root password; left out: igelpassword (a placeholder)
 
+# 440-liveboot-directory.md -- the AD domain of the live boot login, e.g. ad.<PUBLIC_NAME>
+WIN_LIVEBOOT_AD_DOMAIN=ad.lan.example.com         # logins are name or name@<this domain>
+WIN_LIVEBOOT_AD_ADMIN_PASSWORD=                   # the DC's Administrator: upper/lower case, digits, 8+ characters
+
+# 441-liveboot-storage.md -- the images' thin pool: a whole disk (wiped), or a sparse file
+WIN_LIVEBOOT_DISK=/dev/sdb                        # a disk, or a file path together with the size
+WIN_LIVEBOOT_DISK_SIZE=                           # only for a file, e.g. 200G; empty: a real disk
+
+# 442-liveboot-menu.md -- needs PUBLIC_NAME (210-tls.md) with a valid certificate
+WIN_LIVEBOOT_HTTPS_ONLY=                          # yes: no plain-HTTP login (locks out BIOS clients)
+
 # The optional parts: each optional doc declares its features in a "feature" comment
 # at its top (README.md, Conditions); ./configure.py --features lists them.
 FEATURES="thinclient windows win11"

@@ -5,6 +5,8 @@ who is sitting there, a member list, and a chat. The admin draws the room elsewh
 (draw.io, Visio, a photo of a napkin) and uploads the image; slots are dragged onto it.
 
 This folder is self-contained. Nothing outside it is required to build, install or run it.
+One option reaches outside: where the repository's live boot is set up
+(`440-liveboot-directory.md`), the admin also manages its accounts here.
 
 ```
 ┌─────────────────────────────┬─────────┐
@@ -177,11 +179,26 @@ it first, then change the mode.
 | `captive.php` | answers the connectivity checks (see "Captive portal") |
 | `login.php` | the side door: sign in in this browser only |
 | `lib/admin.php` | CLI: `create-admin`, `create-user`, `passwd`, `list`, `delete`, `internet`, `firewall` |
+| `lib/directory.php` | optional: the live boot's Windows Live accounts (see below) |
 | `assets/app.js` | board dragging, `EventSource`, chat. Vanilla, no framework |
 | `assets/app.css` | the 4x4 grid |
 | `plan.php` | serves the uploaded plan, so the data directory needs no URL; public, for the seat picker |
 | `portal.conf` | Apache config |
 | `data/` | `portal.sqlite3`, the uploaded plan, `join.key`, `internet.state`. Denied to the web, not in git |
+
+## Windows Live accounts (optional)
+
+Where the repository's live boot is set up (`440-liveboot-directory.md`), the admin panel has
+a "Windows Live accounts" section: the accounts of the live boot login in the party's Active
+Directory, listed, added, deleted, with a new password, and with two switches: "boot" (may
+live-boot, group `winlive-users`) and "admin" (may also manage the golden image,
+`winlive-admins`). They have nothing to do with the portal's own users: someone can have
+either, both, or both with different passwords.
+
+`lib/directory.php` sends each request as one JSON line to `/run/lanparty-aduser.sock`,
+behind which systemd runs a root helper; only the group www-data may connect, and passwords
+are in no command line or URL. The helper checks every field again and cannot reach the
+domain's built-in accounts (Administrator, Guest, krbtgt).
 
 ## Data model
 

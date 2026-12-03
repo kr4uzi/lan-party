@@ -143,7 +143,7 @@ class Docs(unittest.TestCase):
     def test_features(self):
         f = c.scan_features()
         self.assertEqual(f["win11"].needs, ["windows"])
-        self.assertEqual(f["liveboot"].docs, ["440", "441", "442"])
+        self.assertEqual(f["liveboot"].docs, ["435", "440", "441", "442"])
         self.assertIn("wifi-ap", f)
         self.assertTrue(all(name.islower() for name in f), list(f))
 
@@ -427,6 +427,20 @@ class WizardRun(unittest.TestCase):
             self.assertEqual(w.run(), 0)
             groups = {v.name: w.value_group(v) for v in w.value_vars()}
             self.assertEqual((groups["ROOT_PW"], groups["PUBLIC_NAME"]), ("thinclient", "tls"))
+
+    def test_liveboot_settings_only_with_liveboot(self):
+        live = {"WIN_LIVEBOOT_DISK", "WIN_LIVEBOOT_DISK_SIZE", "WIN_LIVEBOOT_AD_DOMAIN",
+                "WIN_LIVEBOOT_AD_ADMIN_PASSWORD", "WIN_LIVEBOOT_HTTPS_ONLY"}
+        with tempfile.TemporaryDirectory() as d:
+            make_sysfs(d)
+            w = self.wizard(d, self.ANSWERS)
+            w.env["FEATURES"] = "windows win11"
+            self.assertFalse(live & {v.name for v in w.value_vars()})
+            w.env["FEATURES"] = "windows win11 liveboot"
+            groups = {v.name: w.value_group(v) for v in w.value_vars()}
+            self.assertEqual({n: groups.get(n) for n in live}, dict.fromkeys(live, "liveboot"))
+        self.assertTrue(c.secret("WIN_LIVEBOOT_AD_ADMIN_PASSWORD"))
+        self.assertFalse(c.secret("WIN_LIVEBOOT_AD_DOMAIN"))
 
     def test_no_lan_port_is_refused(self):
         with tempfile.TemporaryDirectory() as d:

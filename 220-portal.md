@@ -38,6 +38,9 @@ code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1/data
 [ "$code" = 403 ] || [ "$code" = 404 ] || { echo "data/ is served (HTTP $code)"; exit 1; }
 ```
 
+With the live boot (`440-liveboot-directory.md`) the admin panel also manages its Windows
+Live accounts (separate from the portal's users; `portal/README.md`).
+
 ```sh verify
 # an admin account exists
 sudo -u www-data php /srv/portal/lib/admin.php list | grep -q ' admin$' ||
